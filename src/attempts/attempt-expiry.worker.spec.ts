@@ -269,6 +269,7 @@ describe('AttemptExpiryWorker & Delayed Job Scheduler (TV2-02)', () => {
       service = new AttemptsService(
         attemptsRepository as unknown as AttemptsRepository,
         new StandardGradingStrategy(),
+        undefined,
         mockQueue as unknown as Queue,
       );
     });

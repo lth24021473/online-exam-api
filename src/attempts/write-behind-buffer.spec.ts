@@ -106,6 +106,7 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
       repo as AttemptsRepository,
       undefined,
       undefined,
+      undefined,
       answerSaveQueue as Queue,
       redisService as RedisService,
     );

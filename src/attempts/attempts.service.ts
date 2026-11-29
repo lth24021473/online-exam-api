@@ -55,6 +55,7 @@ export class AttemptsService {
     gradingStrategy?: GradingStrategy,
     @Optional()
     private readonly leaderboardService?: ExamLeaderboardService,
+    @Optional()
     @InjectQueue(QUEUE_ATTEMPT_EXPIRY)
     private readonly attemptExpiryQueue?: Queue,
     @Optional()
