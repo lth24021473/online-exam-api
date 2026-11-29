@@ -22,6 +22,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
+import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -35,6 +36,8 @@ import { ExamsService } from '../exams/exams.service';
 
 @ApiTags('Classrooms')
 @ApiBearerAuth()
+// Gatekeeper tier: classroom operations are limited to 10 per minute per IP.
+@Throttle({ default: { limit: 10, ttl: 60_000 } })
 @ApiUnauthorizedResponse({ description: 'Thiếu hoặc sai token xác thực' })
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('classrooms')

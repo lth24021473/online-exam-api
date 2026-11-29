@@ -94,8 +94,9 @@ export class AttemptsController {
   @Put('attempts/:attemptId/answers/:questionId')
   @Throttle({
     default: {
-      limit: 5,
-      ttl: 1000,
+      // Gatekeeper tier: 60 saved answers per minute per user.
+      limit: 60,
+      ttl: 60_000,
       getTracker: getUserTracker,
     },
   })

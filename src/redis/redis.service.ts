@@ -239,6 +239,18 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.requireClient().expire(key, seconds);
   }
 
+  async incr(key: string): Promise<number> {
+    return this.requireClient().incr(key);
+  }
+
+  async pexpire(key: string, milliseconds: number): Promise<number> {
+    return this.requireClient().pexpire(key, milliseconds);
+  }
+
+  async pttl(key: string): Promise<number> {
+    return this.requireClient().pttl(key);
+  }
+
   async ttl(key: string): Promise<number> {
     return this.requireClient().ttl(key);
   }

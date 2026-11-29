@@ -17,6 +17,8 @@ import { StorageModule } from './storage/storage.module';
 import { validate } from './config/env.validation';
 import { QueueModule } from './queue/queue.module';
 import { RedisModule } from './redis/redis.module';
+import { RedisService } from './redis/redis.service';
+import { RedisThrottlerStorage } from './common/throttler/redis-throttler.storage';
 
 @Module({
   imports: [
@@ -25,13 +27,22 @@ import { RedisModule } from './redis/redis.module';
       validate,
     }),
     ScheduleModule.forRoot(),
-    ThrottlerModule.forRoot([
-      {
-        name: 'default',
-        ttl: seconds(60),
-        limit: 1000,
-      },
-    ]),
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [RedisService],
+      useFactory: (redis: RedisService) => ({
+        throttlers: [
+          {
+            // General gate: 120 requests / minute / IP.
+            name: 'default',
+            ttl: seconds(60),
+            limit: 120,
+          },
+        ],
+        // Shared Redis counters keep every API replica on the same quota.
+        storage: new RedisThrottlerStorage(redis),
+      }),
+    }),
     PrismaModule,
     RedisModule,
     QueueModule,

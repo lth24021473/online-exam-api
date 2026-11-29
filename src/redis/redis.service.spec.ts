@@ -442,6 +442,9 @@ describe('RedisService (delegation)', () => {
       hdel: jest.fn(),
       hlen: jest.fn(),
       expire: jest.fn(),
+      incr: jest.fn(),
+      pexpire: jest.fn(),
+      pttl: jest.fn(),
       ttl: jest.fn(),
       exists: jest.fn(),
       ping: jest.fn(),
@@ -606,6 +609,21 @@ describe('RedisService (delegation)', () => {
 
       const ping = await service.ping();
       expect(ping).toBe('PONG');
+    });
+
+    it('delegates incr, pexpire and pttl for the Redis throttler counter', async () => {
+      mockClient.incr = jest.fn().mockResolvedValue(3);
+      mockClient.pexpire = jest.fn().mockResolvedValue(1);
+      mockClient.pttl = jest.fn().mockResolvedValue(42000);
+
+      await expect(service.incr('throttle:key')).resolves.toBe(3);
+      expect(mockClient.incr).toHaveBeenCalledWith('throttle:key');
+
+      await expect(service.pexpire('throttle:key', 60000)).resolves.toBe(1);
+      expect(mockClient.pexpire).toHaveBeenCalledWith('throttle:key', 60000);
+
+      await expect(service.pttl('throttle:key')).resolves.toBe(42000);
+      expect(mockClient.pttl).toHaveBeenCalledWith('throttle:key');
     });
   });
 });
