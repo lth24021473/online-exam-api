@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis, { RedisOptions } from 'ioredis';
 
@@ -6,13 +12,29 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 1000;
 const DEFAULT_PING_TIMEOUT_MS = 1500;
 const DEFAULT_QUIT_TIMEOUT_MS = 1000;
 
+/**
+ * Type-safe wrapper around the shared ioredis connection.
+ *
+ * Redis stays optional: when neither REDIS_URL nor REDIS_HOST is configured
+ * (and no client is injected) every operation fails fast with a clear error so
+ * callers can fall back to MongoDB instead of taking the whole process down.
+ */
 @Injectable()
-export class RedisService implements OnModuleDestroy {
+export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private readonly client: Redis | null;
   private connectPromise: Promise<void> | null = null;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() customClient?: Redis,
+  ) {
+    if (customClient) {
+      this.client = customClient;
+      this.attachErrorListener(customClient);
+      return;
+    }
+
     const redisUrl = this.readOptionalString('REDIS_URL');
     const redisHost = this.readOptionalString('REDIS_HOST');
     const redisPort = this.readOptionalInt('REDIS_PORT');
@@ -22,7 +44,7 @@ export class RedisService implements OnModuleDestroy {
     if (!redisUrl && !redisHost) {
       this.client = null;
       this.logger.warn(
-        'Redis is not configured (neither REDIS_URL nor REDIS_HOST is set); Redis health probes will report down',
+        'Redis is not configured (neither REDIS_URL nor REDIS_HOST is set); Redis-backed features will fall back or report down',
       );
       return;
     }
@@ -36,24 +58,26 @@ export class RedisService implements OnModuleDestroy {
     };
 
     if (redisUrl) {
-      const options: RedisOptions = {
+      this.client = new Redis(redisUrl, {
         ...commonOptions,
         ...(redisPassword !== undefined ? { password: redisPassword } : {}),
         ...(redisDb !== undefined ? { db: redisDb } : {}),
-      };
-      this.client = new Redis(redisUrl, options);
+      });
     } else {
-      const options: RedisOptions = {
+      this.client = new Redis({
         ...commonOptions,
         host: redisHost,
         port: redisPort ?? 6379,
         ...(redisPassword !== undefined ? { password: redisPassword } : {}),
         ...(redisDb !== undefined ? { db: redisDb } : {}),
-      };
-      this.client = new Redis(options);
+      });
     }
 
-    this.client.on('error', (error: Error) => {
+    this.attachErrorListener(this.client);
+  }
+
+  private attachErrorListener(client: Redis): void {
+    client.on('error', (error: Error) => {
       this.logger.warn(`Redis client error: ${error.message}`);
     });
   }
@@ -89,6 +113,31 @@ export class RedisService implements OnModuleDestroy {
     return this.client;
   }
 
+  async onModuleInit(): Promise<void> {
+    if (!this.client) {
+      return;
+    }
+    try {
+      if (this.client.status === 'wait') {
+        await this.client.connect();
+        this.logger.log('Redis client connected successfully');
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Redis connection could not be established on startup: ${
+          error instanceof Error ? error.message : String(error)
+        }. Operations will retry on demand.`,
+      );
+    }
+  }
+
+  private requireClient(): Redis {
+    if (!this.client) {
+      throw new Error('Redis is not configured');
+    }
+    return this.client;
+  }
+
   private async ensureConnected(client: Redis): Promise<void> {
     if (client.status === 'ready') {
       return;
@@ -112,12 +161,94 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
-  async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS): Promise<string> {
-    if (!this.client) {
-      throw new Error('Redis is not configured');
-    }
+  // ----------------------------------------------------
+  // Basic cache operations
+  // ----------------------------------------------------
 
-    const client = this.client;
+  async get(key: string): Promise<string | null> {
+    return this.requireClient().get(key);
+  }
+
+  async set(
+    key: string,
+    value: string,
+    ttlSeconds?: number,
+  ): Promise<'OK' | null> {
+    const client = this.requireClient();
+    if (ttlSeconds && ttlSeconds > 0) {
+      return client.set(key, value, 'EX', ttlSeconds);
+    }
+    return client.set(key, value);
+  }
+
+  async del(key: string | string[]): Promise<number> {
+    const client = this.requireClient();
+    if (Array.isArray(key)) {
+      if (key.length === 0) return 0;
+      return client.del(...key);
+    }
+    return client.del(key);
+  }
+
+  async setWithExpiryAt(
+    key: string,
+    value: string,
+    timestampSeconds: number,
+  ): Promise<'OK' | null> {
+    return this.requireClient().set(key, value, 'EXAT', timestampSeconds);
+  }
+
+  // ----------------------------------------------------
+  // Hash operations (write-behind buffer)
+  // ----------------------------------------------------
+
+  async hset(
+    key: string,
+    fieldOrData: string | Record<string, string>,
+    value?: string,
+  ): Promise<number> {
+    const client = this.requireClient();
+    if (typeof fieldOrData === 'string') {
+      return client.hset(key, fieldOrData, value ?? '');
+    }
+    return client.hset(key, fieldOrData);
+  }
+
+  async hget(key: string, field: string): Promise<string | null> {
+    return this.requireClient().hget(key, field);
+  }
+
+  async hgetall(key: string): Promise<Record<string, string>> {
+    return this.requireClient().hgetall(key);
+  }
+
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    if (fields.length === 0) return 0;
+    return this.requireClient().hdel(key, ...fields);
+  }
+
+  async hlen(key: string): Promise<number> {
+    return this.requireClient().hlen(key);
+  }
+
+  // ----------------------------------------------------
+  // Key expiration & diagnostics
+  // ----------------------------------------------------
+
+  async expire(key: string, seconds: number): Promise<number> {
+    return this.requireClient().expire(key, seconds);
+  }
+
+  async ttl(key: string): Promise<number> {
+    return this.requireClient().ttl(key);
+  }
+
+  async exists(key: string): Promise<number> {
+    return this.requireClient().exists(key);
+  }
+
+  async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS): Promise<string> {
+    const client = this.requireClient();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const pingPromise = (async () => {
@@ -174,164 +305,5 @@ export class RedisService implements OnModuleDestroy {
         clearTimeout(timer);
       }
     }
-import {
-  Injectable,
-  Logger,
-  OnModuleDestroy,
-  OnModuleInit,
-  Optional,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import Redis, { RedisOptions } from 'ioredis';
-
-@Injectable()
-export class RedisService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(RedisService.name);
-  private readonly client: Redis;
-
-  constructor(
-    private readonly configService: ConfigService,
-    @Optional() customClient?: Redis,
-  ) {
-    if (customClient) {
-      this.client = customClient;
-    } else {
-      const host = this.configService.get<string>('REDIS_HOST', '127.0.0.1');
-      const port = Number(
-        this.configService.get<string | number>('REDIS_PORT', 6379),
-      );
-      const password =
-        this.configService.get<string>('REDIS_PASSWORD') || undefined;
-
-      const options: RedisOptions = {
-        host,
-        port,
-        password,
-        lazyConnect: true,
-        enableReadyCheck: false,
-        maxRetriesPerRequest: null,
-        retryStrategy: (times) => Math.min(times * 100, 3000),
-      };
-
-      this.client = new Redis(options);
-    }
-
-    this.client.on('error', (err) => {
-      this.logger.error(`Redis connection error: ${err.message}`);
-    });
-  }
-
-  async onModuleInit(): Promise<void> {
-    try {
-      if (this.client.status === 'wait') {
-        await this.client.connect();
-        this.logger.log('Redis client connected successfully');
-      }
-    } catch (err: any) {
-      this.logger.warn(
-        `Redis connection could not be established on startup: ${err.message}. Operations will retry on demand.`,
-      );
-    }
-  }
-
-  async onModuleDestroy(): Promise<void> {
-    try {
-      if (this.client.status !== 'end') {
-        await this.client.quit();
-      }
-    } catch {
-      this.client.disconnect();
-    }
-  }
-
-  getClient(): Redis {
-    return this.client;
-  }
-
-  // ----------------------------------------------------
-  // Basic Cache Operations (TV1-01 compatibility)
-  // ----------------------------------------------------
-
-  async get(key: string): Promise<string | null> {
-    return this.client.get(key);
-  }
-
-  async set(
-    key: string,
-    value: string,
-    ttlSeconds?: number,
-  ): Promise<'OK' | null> {
-    if (ttlSeconds && ttlSeconds > 0) {
-      return this.client.set(key, value, 'EX', ttlSeconds);
-    }
-    return this.client.set(key, value);
-  }
-
-  async del(key: string | string[]): Promise<number> {
-    if (Array.isArray(key)) {
-      if (key.length === 0) return 0;
-      return this.client.del(...key);
-    }
-    return this.client.del(key);
-  }
-
-  async setWithExpiryAt(
-    key: string,
-    value: string,
-    timestampSeconds: number,
-  ): Promise<'OK' | null> {
-    return this.client.set(key, value, 'EXAT', timestampSeconds);
-  }
-
-  // ----------------------------------------------------
-  // Hash Operations (TV2-04 & TV2-05 Write-Behind Buffer)
-  // ----------------------------------------------------
-
-  async hset(
-    key: string,
-    fieldOrData: string | Record<string, string>,
-    value?: string,
-  ): Promise<number> {
-    if (typeof fieldOrData === 'string') {
-      return this.client.hset(key, fieldOrData, value ?? '');
-    }
-    return this.client.hset(key, fieldOrData);
-  }
-
-  async hget(key: string, field: string): Promise<string | null> {
-    return this.client.hget(key, field);
-  }
-
-  async hgetall(key: string): Promise<Record<string, string>> {
-    return this.client.hgetall(key);
-  }
-
-  async hdel(key: string, ...fields: string[]): Promise<number> {
-    if (fields.length === 0) return 0;
-    return this.client.hdel(key, ...fields);
-  }
-
-  async hlen(key: string): Promise<number> {
-    return this.client.hlen(key);
-  }
-
-  // ----------------------------------------------------
-  // Key Expiration & Diagnostics (TV3-05 compatibility)
-  // ----------------------------------------------------
-
-  async expire(key: string, seconds: number): Promise<number> {
-    return this.client.expire(key, seconds);
-  }
-
-  async ttl(key: string): Promise<number> {
-    return this.client.ttl(key);
-  }
-
-  async exists(key: string): Promise<number> {
-    return this.client.exists(key);
-  }
-
-  async ping(): Promise<string> {
-    return this.client.ping();
   }
 }
