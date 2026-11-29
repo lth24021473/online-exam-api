@@ -6,6 +6,7 @@ import { RolesGuard } from './roles.guard';
 import { PrismaModule } from '../database/prisma.module';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { TokenRevocationService } from './token-revocation.service';
+import { UserAuthCacheService } from './user-auth-cache.service';
 
 @Module({
   imports: [
@@ -27,13 +28,19 @@ import { TokenRevocationService } from './token-revocation.service';
     }),
   ],
 
-  providers: [JwtAuthGuard, RolesGuard, TokenRevocationService],
+  providers: [
+    JwtAuthGuard,
+    RolesGuard,
+    TokenRevocationService,
+    UserAuthCacheService,
+  ],
 
   exports: [
     JwtAuthGuard,
     RolesGuard,
     JwtModule,
     TokenRevocationService,
+    UserAuthCacheService,
     PrismaModule,
   ],
 })

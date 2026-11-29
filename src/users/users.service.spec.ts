@@ -5,6 +5,7 @@ import { plainToInstance } from 'class-transformer';
 import { Role } from '@prisma/client';
 import { UsersService } from './users.service';
 import { UsersRepository } from './users.repository';
+import { UserAuthCacheService } from '../auth/user-auth-cache.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
 type MockType<T> = { [P in keyof T]?: jest.Mock };
@@ -299,3 +300,46 @@ describe('UsersService', () => {
   });
 });
 
+
+describe('UsersService auth cache invalidation (TV1-03)', () => {
+  const cache = {
+    invalidate: jest.fn().mockResolvedValue(undefined),
+  };
+  const repo = {
+    updateRole: jest.fn(),
+    findById: jest.fn(),
+    updateProfile: jest.fn(),
+  };
+  let service: UsersService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new UsersService(
+      repo as unknown as UsersRepository,
+      cache as unknown as UserAuthCacheService,
+    );
+  });
+
+  it('invalidates user:auth cache immediately after a role change', async () => {
+    repo.updateRole.mockResolvedValue({ id: 'user-1', role: Role.ADMIN });
+
+    await service.updateRole('user-1', Role.ADMIN);
+
+    expect(cache.invalidate).toHaveBeenCalledTimes(1);
+    expect(cache.invalidate).toHaveBeenCalledWith('user-1');
+  });
+
+  it('invalidates user:auth cache after a profile update so GET /me is never stale', async () => {
+    repo.findById.mockResolvedValue({ id: 'user-1' });
+    repo.updateProfile.mockResolvedValue({
+      id: 'user-1',
+      email: 'a@example.com',
+      fullName: 'Updated Name',
+      authVersion: 0,
+    });
+
+    await service.updateProfile('user-1', { fullName: 'Updated Name' });
+
+    expect(cache.invalidate).toHaveBeenCalledWith('user-1');
+  });
+});
