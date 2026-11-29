@@ -180,6 +180,10 @@ model Attempt {
   @@index([userId, examId, status])
   @@index([status, deadlineAt])
   @@index([examId, status, startedAt(sort: Desc)])
+  // A partial unique index { userId: 1, examId: 1 } filtered on
+  // status = IN_PROGRESS enforces one active attempt per student and exam.
+  // Prisma cannot express partial MongoDB indexes; it is created by
+  // prisma/setup-mongo-ttl.ts via src/database/mongo-indexes.ts.
 }
 
 model AttemptViolation {

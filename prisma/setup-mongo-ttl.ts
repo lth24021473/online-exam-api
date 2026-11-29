@@ -1,7 +1,30 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
+import { setupAttemptInProgressIndex } from '../src/database/mongo-indexes';
 
 const prisma = new PrismaClient();
+
+async function setupAttemptIndex(client: PrismaClient): Promise<void> {
+  try {
+    const result = await setupAttemptInProgressIndex(client);
+    if (result === 'created') {
+      console.log(
+        'MongoDB partial unique index uniq_attempt_user_exam_in_progress created successfully.',
+      );
+    } else if (result === 'exists') {
+      console.log(
+        'MongoDB partial unique index uniq_attempt_user_exam_in_progress already configured.',
+      );
+    }
+  } catch (error) {
+    // Never block API startup on index maintenance; the service-level guard
+    // still resumes the newest IN_PROGRESS attempt without this index.
+    console.warn(
+      'Failed to setup MongoDB partial unique index on Attempt:',
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
 
 export async function setupMongoTtl(client: PrismaClient = prisma): Promise<void> {
   try {
@@ -60,6 +83,8 @@ export async function setupMongoTtl(client: PrismaClient = prisma): Promise<void
     console.error('Failed to setup MongoDB TTL index:', error);
     throw error;
   }
+
+  await setupAttemptIndex(client);
 }
 
 if (process.argv[1]?.includes('setup-mongo-ttl')) {

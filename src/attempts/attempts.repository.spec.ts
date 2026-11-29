@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { AttemptStatus, Prisma, ViolationType } from '@prisma/client';
+import { AttemptStatus, ExamStatus, Prisma, ViolationType } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { AttemptsRepository, AttemptWithExam } from './attempts.repository';
 
@@ -54,7 +54,7 @@ describe('AttemptsRepository write conflict retries', () => {
   };
   const prisma = {
     $transaction: jest.fn(),
-    attempt: { updateMany: jest.fn() },
+    attempt: { findFirst: jest.fn(), updateMany: jest.fn() },
     attemptViolation: { findMany: jest.fn() },
   };
   const grade = jest.fn();
@@ -62,15 +62,14 @@ describe('AttemptsRepository write conflict retries', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
     repository = new AttemptsRepository(prisma as unknown as PrismaService);
     prisma.$transaction.mockImplementation(
       async (operation: (transaction: typeof tx) => Promise<unknown>) =>
         operation(tx),
     );
     tx.attempt.findFirst.mockResolvedValue(attempt);
-    tx.user.findUnique.mockResolvedValue({ updatedAt: new Date() });
-    tx.user.update.mockResolvedValue({});
-    tx.exam.findUnique.mockResolvedValue({ updatedAt: new Date() });
+    tx.exam.findUnique.mockResolvedValue({ status: ExamStatus.PUBLISHED });
     tx.exam.updateMany.mockResolvedValue({ count: 1 });
     tx.attempt.create.mockResolvedValue(attempt);
     tx.attempt.updateMany.mockResolvedValue({ count: 1 });
@@ -81,6 +80,7 @@ describe('AttemptsRepository write conflict retries', () => {
       ...attempt,
       status: AttemptStatus.SUBMITTED,
     });
+    prisma.attempt.findFirst.mockResolvedValue(attempt);
     prisma.attempt.updateMany.mockResolvedValue({ count: 1 });
     grade.mockReturnValue({
       submittedAt: new Date(),
@@ -90,7 +90,11 @@ describe('AttemptsRepository write conflict retries', () => {
     });
   });
 
-  it('resumes an existing attempt without writing the account or creating another attempt', async () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('resumes an existing attempt without writing the account, the exam or another attempt', async () => {
     const result = await repository.createOrResume({
       userId: attempt.userId,
       examId: attempt.examId,
@@ -99,13 +103,14 @@ describe('AttemptsRepository write conflict retries', () => {
     });
     expect(result).toEqual({ attempt, resumed: true });
     expect(tx.user.update).not.toHaveBeenCalled();
+    expect(tx.exam.findUnique).not.toHaveBeenCalled();
     expect(tx.exam.updateMany).not.toHaveBeenCalled();
     expect(tx.attempt.create).not.toHaveBeenCalled();
   });
 
-  it('rejects a new attempt when the exam no longer has published status inside its transaction', async () => {
+  it('rejects a new attempt when the exam is no longer PUBLISHED inside its transaction', async () => {
     tx.attempt.findFirst.mockResolvedValue(null);
-    tx.exam.updateMany.mockResolvedValue({ count: 0 });
+    tx.exam.findUnique.mockResolvedValue({ status: ExamStatus.CLOSED });
     await expect(repository.createOrResume({
       userId: attempt.userId,
       examId: attempt.examId,
@@ -115,24 +120,49 @@ describe('AttemptsRepository write conflict retries', () => {
     expect(tx.attempt.create).not.toHaveBeenCalled();
   });
 
-  it('retries a concurrent start with a fresh transaction and advances the account timestamp without changing its JWT version', async () => {
-    const updatedAt = new Date(Date.now() + 1000);
+  it('resumes the winner when the partial unique index rejects a concurrent duplicate', async () => {
     tx.attempt.findFirst.mockResolvedValue(null);
-    tx.user.findUnique.mockResolvedValue({ updatedAt });
-    tx.user.update.mockRejectedValueOnce(writeConflict());
+    tx.attempt.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Duplicate key', {
+        code: 'P2002',
+        clientVersion: '6.19.0',
+      }),
+    );
+    prisma.attempt.findFirst.mockResolvedValue(attempt);
+
     const result = await repository.createOrResume({
       userId: attempt.userId,
       examId: attempt.examId,
       deadlineAt: attempt.deadlineAt,
       totalQuestions: attempt.totalQuestions,
     });
+
+    expect(result).toEqual({ attempt, resumed: true });
+    expect(prisma.attempt.findFirst).toHaveBeenCalledWith({
+      where: {
+        userId: attempt.userId,
+        examId: attempt.examId,
+        status: AttemptStatus.IN_PROGRESS,
+      },
+      orderBy: { startedAt: 'desc' },
+    });
+  });
+
+  it('retries a write conflict on attempt creation with a fresh transaction', async () => {
+    tx.attempt.findFirst.mockResolvedValue(null);
+    tx.attempt.create.mockRejectedValueOnce(writeConflict());
+
+    const result = await repository.createOrResume({
+      userId: attempt.userId,
+      examId: attempt.examId,
+      deadlineAt: attempt.deadlineAt,
+      totalQuestions: attempt.totalQuestions,
+    });
+
     expect(result).toEqual({ attempt, resumed: false });
     expect(prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(tx.attempt.create).toHaveBeenCalledTimes(1);
-    expect(tx.user.update.mock.calls[1][0].data.updatedAt.getTime()).toBe(
-      updatedAt.getTime() + 1,
-    );
-    expect(tx.user.update.mock.calls[1][0].data).not.toHaveProperty('authVersion');
+    expect(tx.attempt.create).toHaveBeenCalledTimes(2);
+    expect(tx.user.update).not.toHaveBeenCalled();
   });
 
   it('automatically queries exam questions and generates shuffledMapping when creating a new attempt', async () => {
@@ -212,7 +242,7 @@ describe('AttemptsRepository write conflict retries', () => {
       expect(conflictPoint()).toHaveBeenCalledTimes(1);
     });
 
-    it('returns HTTP 409 after three write conflicts', async () => {
+    it('returns HTTP 409 after five write conflicts', async () => {
       conflictPoint().mockRejectedValue(writeConflict());
 
       await expect(run()).rejects.toMatchObject({
@@ -220,7 +250,7 @@ describe('AttemptsRepository write conflict retries', () => {
         status: 409,
         message: expect.stringContaining('Please retry'),
       });
-      expect(conflictPoint()).toHaveBeenCalledTimes(3);
+      expect(conflictPoint()).toHaveBeenCalledTimes(5);
     });
   });
 
@@ -350,7 +380,7 @@ describe('AttemptsRepository write conflict retries', () => {
       });
     });
 
-    it('returns HTTP 409 after three write conflicts', async () => {
+    it('returns HTTP 409 after five write conflicts', async () => {
       tx.attempt.update.mockRejectedValue(writeConflict());
 
       await expect(
@@ -364,7 +394,7 @@ describe('AttemptsRepository write conflict retries', () => {
         status: 409,
         message: expect.stringContaining('Please retry'),
       });
-      expect(tx.attempt.update).toHaveBeenCalledTimes(3);
+      expect(tx.attempt.update).toHaveBeenCalledTimes(5);
     });
   });
 
