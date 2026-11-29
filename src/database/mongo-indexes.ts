@@ -7,11 +7,13 @@
  * read-then-write lock in AttemptsRepository.createOrResume.
  */
 
+import type { Prisma } from '@prisma/client';
+
 export const ATTEMPT_IN_PROGRESS_INDEX_NAME =
   'uniq_attempt_user_exam_in_progress';
 
 export type RunCommandRawClient = {
-  $runCommandRaw: (command: Record<string, unknown>) => Promise<unknown>;
+  $runCommandRaw: (command: Prisma.InputJsonObject) => Promise<unknown>;
 };
 
 type MongoIndexInfo = {
