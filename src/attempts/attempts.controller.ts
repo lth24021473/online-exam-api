@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   DefaultValuePipe,
@@ -108,11 +109,20 @@ export class AttemptsController {
     @Param('questionId', ParseObjectIdPipe) questionId: string,
     @Body() dto: SaveAnswerDto,
   ) {
+    const selection =
+      dto.selectedOptionIndices !== undefined
+        ? dto.selectedOptionIndices
+        : dto.selectedOptionIndex;
+    if (selection === undefined) {
+      throw new BadRequestException(
+        'selectedOptionIndex or selectedOptionIndices is required',
+      );
+    }
     return this.attemptsService.saveAnswer(
       request.user.id,
       attemptId,
       questionId,
-      dto.selectedOptionIndex,
+      selection,
     );
   }
 

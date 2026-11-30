@@ -5,12 +5,44 @@ import { QUEUE_ANSWER_SAVE } from '../queue/queue.constants';
 import { RedisService } from '../redis/redis.service';
 import { AttemptsRepository } from './attempts.repository';
 
+export function serializeBufferedAnswer(selectedOptionIds: string[]): string {
+  if (selectedOptionIds.length === 1) {
+    return selectedOptionIds[0];
+  }
+  return JSON.stringify(selectedOptionIds);
+}
+
+export function deserializeBufferedAnswer(raw: string): {
+  selectedOptionId: string;
+  selectedOptionIds?: string[];
+} {
+  if (typeof raw === 'string' && raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const ids = parsed.map(String);
+        return ids.length > 1
+          ? { selectedOptionId: ids[0], selectedOptionIds: ids }
+          : { selectedOptionId: ids[0] };
+      }
+    } catch {
+      // Fall back to treating raw as single option id
+    }
+  }
+  return { selectedOptionId: raw };
+}
+
 export interface AnswerSaveJobData {
   attemptId: string;
   userId: string;
   questionId?: string;
   selectedOptionId?: string;
-  answers?: Array<{ questionId: string; selectedOptionId: string }>;
+  selectedOptionIds?: string[];
+  answers?: Array<{
+    questionId: string;
+    selectedOptionId: string;
+    selectedOptionIds?: string[];
+  }>;
   savedAt?: number;
 }
 
@@ -38,8 +70,14 @@ export class AnswerSaveWorker extends WorkerHost {
   }
 
   async process(job: Job<AnswerSaveJobData>): Promise<AnswerSaveResult> {
-    const { attemptId, userId, questionId, selectedOptionId, answers } =
-      job.data || {};
+    const {
+      attemptId,
+      userId,
+      questionId,
+      selectedOptionId,
+      selectedOptionIds,
+      answers,
+    } = job.data || {};
 
     if (!attemptId || !userId) {
       this.logger.warn(
@@ -90,9 +128,9 @@ export class AnswerSaveWorker extends WorkerHost {
         const bufferedEntries = Object.entries(buffered || {});
 
         if (bufferedEntries.length > 1) {
-          const batchAnswers = bufferedEntries.map(([qId, optId]) => ({
+          const batchAnswers = bufferedEntries.map(([qId, rawVal]) => ({
             questionId: qId,
-            selectedOptionId: optId,
+            ...deserializeBufferedAnswer(rawVal),
           }));
 
           const saved = await this.repo.upsertAnswersBatch(
@@ -126,12 +164,22 @@ export class AnswerSaveWorker extends WorkerHost {
     }
 
     try {
-      await this.repo.upsertAnswerFromBuffer(
-        attemptId,
-        userId,
-        questionId,
-        selectedOptionId,
-      );
+      if (selectedOptionIds && selectedOptionIds.length > 1) {
+        await this.repo.upsertAnswerFromBuffer(
+          attemptId,
+          userId,
+          questionId,
+          selectedOptionId,
+          selectedOptionIds,
+        );
+      } else {
+        await this.repo.upsertAnswerFromBuffer(
+          attemptId,
+          userId,
+          questionId,
+          selectedOptionId,
+        );
+      }
       this.logger.log(
         `Successfully saved answer for question ${questionId} in attempt ${attemptId}`,
       );

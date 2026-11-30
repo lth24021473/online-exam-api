@@ -437,8 +437,8 @@ erDiagram
 | **`TASK-06`** | **Rate Limiting & Health Check Container** | Backend & Frontend | ⏳ *Chờ xử lý* | Throttler chống brute-force, Terminus `/health/live` |
 | **`TASK-07`** | **Xáo trộn Đề thi và Đáp án (Shuffle Anti-cheat)** | Backend & Frontend | ⏳ *Chờ xử lý* | Random permutation mapping riêng cho từng học sinh |
 | **`TASK-08`** | **Giám sát Trình duyệt (Tab switch, Fullscreen)** | Backend & Frontend | ⏳ *Chờ xử lý* | Ghi nhận `AttemptViolation`, cảnh báo popup giật cấp |
-| **`TASK-09`** | **Đa dạng hóa câu hỏi (Nhiều đáp án, Đúng/Sai)** | Backend & Frontend | ⏳ *Chờ xử lý* | Enum `QuestionType`, Partial credit chấm điểm từng phần |
-| **`TASK-10`** | **Công thức Toán KaTeX & Code Lập trình** | Frontend | ⏳ *Chờ xử lý* | Render LaTeX `$ ... $`, highlight cú pháp mã nguồn |
+| **`TASK-09`** | **Đa dạng hóa câu hỏi (Nhiều đáp án, Đúng/Sai)** | Backend & Frontend | ✅ **Hoàn thành** | Enum `QuestionType` (`SINGLE_CHOICE`, `MULTIPLE_CHOICE`, `TRUE_FALSE`), Partial credit chấm điểm từng phần, UI soạn đề & làm bài |
+| **`TASK-10`** | **Công thức Toán KaTeX & Code Lập trình** | Backend & Frontend | ✅ **Hoàn thành** | Chuẩn hóa Markdown/LaTeX & chặn XSS ngoài code block, render KaTeX `$ ... $` & highlight cú pháp mã nguồn |
 | **`TASK-11`** | **Giới hạn số lượt thi (`maxAttempts`) & Khung giờ** | Backend & Frontend | ⏳ *Chờ xử lý* | Chặn làm lại quá giới hạn, mở/đóng theo khung giờ |
 | **`TASK-12`** | **Tích hợp Redis Caching (Cache-Aside)** | Backend | ⏳ *Chờ xử lý* | Cache danh sách đề thi, RevokedToken Set tra cứu $O(1)$ |
 | **`TASK-13`** | **Upload Ảnh/Tệp lên Object Storage (Valet Key)** | Backend & Frontend | ⏳ *Chờ xử lý* | MinIO/S3 Pre-signed URL, tải ảnh trực tiếp từ client |
