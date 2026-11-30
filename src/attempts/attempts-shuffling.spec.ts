@@ -270,7 +270,9 @@ describe('AttemptsService - Question & Option Shuffling (Anti-cheat)', () => {
     const session = await service.start('student-1', 'exam-1', Role.STUDENT);
 
     expect(session.resumed).toBe(true);
-    expect(session.answers).toEqual([{ questionId: 'q1', selectedOptionIndex: 1 }]);
+    expect(session.answers).toEqual([
+      { questionId: 'q1', selectedOptionIndex: 1, selectedOptionIndices: [1] },
+    ]);
   });
 
   it('presents graded results in the attempt shuffled order with accurate display indices', async () => {

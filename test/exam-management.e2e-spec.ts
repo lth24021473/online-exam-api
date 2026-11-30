@@ -255,6 +255,165 @@ describe('Exam management HTTP validation and authorization', () => {
       .expect(400);
     expect(questions.create).not.toHaveBeenCalled();
   });
+
+  it('stores Markdown, KaTeX LaTeX, and fenced code blocks verbatim with LF normalization', async () => {
+    const richContent =
+      'Giải phương trình $x^2 - 5x + 6 = 0$ và xem đoạn code:\r\n```html\r\n<script>console.log("ok")</script>\r\n```\r\n$$\\Delta = b^2 - 4ac$$';
+    const richOptions = [
+      '$x = 2$ hoặc $x = 3$',
+      '```ts\r\nconst x: number = 1;\r\n```',
+    ];
+    questions.create.mockImplementation((_examId, data) =>
+      Promise.resolve({
+        id: QUESTION,
+        examId: EXAM,
+        content: data.content,
+        position: data.position,
+        options: data.options.create,
+      }),
+    );
+
+    const response = await request(app.getHttpServer())
+      .post(`/api/v1/exams/${EXAM}/questions`)
+      .auth(Role.EXAM_MANAGER, { type: 'bearer' })
+      .send({
+        content: richContent,
+        options: richOptions,
+        correctOptionIndex: 0,
+        position: 2,
+      })
+      .expect(201);
+
+    expect(response.body.content).toBe(richContent.replace(/\r\n/g, '\n'));
+    expect(response.body.options[0].content).toBe('$x = 2$ hoặc $x = 3$');
+    expect(response.body.options[1].content).toBe(
+      '```ts\nconst x: number = 1;\n```',
+    );
+  });
+
+  it('rejects raw HTML script injection outside code blocks in questions and options', async () => {
+    await request(app.getHttpServer())
+      .post(`/api/v1/exams/${EXAM}/questions`)
+      .auth(Role.EXAM_MANAGER, { type: 'bearer' })
+      .send({
+        content: 'Câu hỏi <script>alert(1)</script>',
+        options: ['$x = 1$', '$x = 2$'],
+        correctOptionIndex: 0,
+        position: 2,
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/exams/${EXAM}/questions`)
+      .auth(Role.EXAM_MANAGER, { type: 'bearer' })
+      .send({
+        content: 'Câu hỏi hợp lệ $a < b$',
+        options: ['$a$', '<img src=x onerror=alert(1)>'],
+        correctOptionIndex: 0,
+        position: 2,
+      })
+      .expect(400);
+
+    expect(questions.create).not.toHaveBeenCalled();
+  });
+
+  it('creates MULTIPLE_CHOICE and TRUE_FALSE questions and enforces type rules via HTTP', async () => {
+    questions.create.mockImplementation((_examId, data) =>
+      Promise.resolve({
+        id: QUESTION,
+        examId: EXAM,
+        type: data.type,
+        content: data.content,
+        position: data.position,
+        options: data.options.create,
+      }),
+    );
+
+    const multiRes = await request(app.getHttpServer())
+      .post(`/api/v1/exams/${EXAM}/questions`)
+      .auth(Role.EXAM_MANAGER, { type: 'bearer' })
+      .send({
+        type: 'MULTIPLE_CHOICE',
+        content: 'Chọn các số chẵn:',
+        options: ['2', '3', '4', '5'],
+        correctOptionIndices: [0, 2],
+        position: 2,
+      })
+      .expect(201);
+
+    expect(multiRes.body.type).toBe('MULTIPLE_CHOICE');
+    expect(multiRes.body.options.filter((o: any) => o.isCorrect)).toHaveLength(
+      2,
+    );
+
+    const tfRes = await request(app.getHttpServer())
+      .post(`/api/v1/exams/${EXAM}/questions`)
+      .auth(Role.EXAM_MANAGER, { type: 'bearer' })
+      .send({
+        type: 'TRUE_FALSE',
+        content: '2 là số nguyên tố.',
+        options: ['Đúng', 'Sai'],
+        correctOptionIndex: 0,
+        position: 3,
+      })
+      .expect(201);
+
+    expect(tfRes.body.type).toBe('TRUE_FALSE');
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/exams/${EXAM}/questions`)
+      .auth(Role.EXAM_MANAGER, { type: 'bearer' })
+      .send({
+        type: 'TRUE_FALSE',
+        content: 'Invalid TF with 3 options',
+        options: ['Đúng', 'Sai', 'Khác'],
+        correctOptionIndex: 0,
+        position: 4,
+      })
+      .expect(400);
+  });
+
+  it('preserves LaTeX and code blocks in student exam detail without disclosing answer keys', async () => {
+    const latexContent = 'Tính $$\\int_0^1 x^2\\,dx$$ với `f(x) = x^2`';
+    const latexOption = '$\\frac{1}{3}$';
+    exams.findById.mockResolvedValue({
+      ...exam(),
+      status: ExamStatus.PUBLISHED,
+      questions: [
+        {
+          id: QUESTION,
+          examId: EXAM,
+          content: latexContent,
+          position: 1,
+          options: [
+            {
+              id: OPTIONS[0],
+              questionId: QUESTION,
+              content: latexOption,
+              position: 0,
+              isCorrect: true,
+            },
+            {
+              id: OPTIONS[1],
+              questionId: QUESTION,
+              content: '`O(n)`',
+              position: 1,
+              isCorrect: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    const response = await get(`/exams/${EXAM}`, Role.STUDENT).expect(200);
+    expect(response.body.questions[0].content).toBe(latexContent);
+    expect(response.body.questions[0].options[0]).toEqual({
+      id: OPTIONS[0],
+      content: latexOption,
+      position: 0,
+    });
+    expect(JSON.stringify(response.body)).not.toMatch(/isCorrect/);
+  });
   it('allows ADMIN to create an exam under its own account', async () => {
     exams.create.mockResolvedValue({ id: EXAM });
     await request(app.getHttpServer())

@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ExamStatus, Prisma, Role } from '@prisma/client';
+import { ExamStatus, Prisma, QuestionType, Role } from '@prisma/client';
 import { ExamsRepository } from './exams.repository';
 import { CreateExamDto } from './dto/create-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
@@ -146,16 +146,28 @@ export class ExamsService {
         'Exam must have at least one question before publishing',
       );
     if (
-      exam.questions.some(
-        (question) =>
+      exam.questions.some((question) => {
+        const type = question.type ?? QuestionType.SINGLE_CHOICE;
+        const correctCount = question.options.filter(
+          (option) => option.isCorrect,
+        ).length;
+        if (
           !question.content.trim() ||
-          question.options.length < 2 ||
-          question.options.some((option) => !option.content.trim()) ||
-          question.options.filter((option) => option.isCorrect).length !== 1,
-      )
+          question.options.some((option) => !option.content.trim())
+        ) {
+          return true;
+        }
+        if (type === QuestionType.TRUE_FALSE) {
+          return question.options.length !== 2 || correctCount !== 1;
+        }
+        if (type === QuestionType.MULTIPLE_CHOICE) {
+          return question.options.length < 2 || correctCount < 1;
+        }
+        return question.options.length < 2 || correctCount !== 1;
+      })
     ) {
       throw new BadRequestException(
-        'Each question must have at least two non-empty options and exactly one correct option',
+        'Each question must have valid options and correct answer(s) for its question type',
       );
     }
     return this.examsRepository.publish(id);
