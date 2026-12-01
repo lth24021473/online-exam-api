@@ -71,6 +71,7 @@ export class AttemptsRepository {
         opensAt: true,
         closesAt: true,
         maxAttempts: true,
+        accessCode: true,
         enableProctoring: true,
         maxViolations: true,
         managerId: true,

@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ExamStatus, Prisma, Role } from '@prisma/client';
+import { AttemptStatus, ExamStatus, Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
 import { lockExamStatus, retryExamWrite } from './exam-write-conflict';
@@ -101,6 +101,49 @@ export class ExamsRepository {
       },
     });
     return !!member;
+  }
+
+  async getStudentAttemptStatsForExams(
+    userId: string,
+    examIds: string[],
+  ): Promise<Map<string, { attemptsUsed: number; hasActiveAttempt: boolean }>> {
+    const result = new Map<
+      string,
+      { attemptsUsed: number; hasActiveAttempt: boolean }
+    >();
+    if (examIds.length === 0) return result;
+
+    const attempts = await this.prisma.attempt.findMany({
+      where: {
+        userId,
+        examId: { in: examIds },
+        status: { in: [AttemptStatus.SUBMITTED, AttemptStatus.IN_PROGRESS] },
+      },
+      select: {
+        examId: true,
+        status: true,
+        deadlineAt: true,
+      },
+    });
+
+    const now = Date.now();
+    for (const attempt of attempts) {
+      const current = result.get(attempt.examId) ?? {
+        attemptsUsed: 0,
+        hasActiveAttempt: false,
+      };
+      if (attempt.status === AttemptStatus.SUBMITTED) {
+        current.attemptsUsed += 1;
+      } else if (
+        attempt.status === AttemptStatus.IN_PROGRESS &&
+        attempt.deadlineAt.getTime() > now
+      ) {
+        current.hasActiveAttempt = true;
+      }
+      result.set(attempt.examId, current);
+    }
+
+    return result;
   }
 
   update(id: string, data: Prisma.ExamUpdateInput, expectedStatus?: ExamStatus) {

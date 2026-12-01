@@ -9,10 +9,6 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-<<<<<<< Updated upstream
-import { Attempt, AttemptStatus, ExamStatus, Prisma, Role } from '@prisma/client';
-import { ExamLeaderboardService } from '../exams/materialized-views/exam-leaderboard.service';
-=======
 import {
   Attempt,
   AttemptStatus,
@@ -21,7 +17,7 @@ import {
   QuestionType,
   Role,
 } from '@prisma/client';
->>>>>>> Stashed changes
+import { ExamLeaderboardService } from '../exams/materialized-views/exam-leaderboard.service';
 import { RecordViolationDto } from './dto/record-violation.dto';
 import { AttemptsRepository } from './attempts.repository';
 import { isShuffledMapping } from './shuffling';
@@ -74,6 +70,7 @@ export class AttemptsService {
     gradingStrategy?: GradingStrategy,
     @Optional()
     private readonly leaderboardService?: ExamLeaderboardService,
+    @Optional()
     @InjectQueue(QUEUE_ATTEMPT_EXPIRY)
     private readonly attemptExpiryQueue?: Queue,
     @Optional()
@@ -93,6 +90,7 @@ export class AttemptsService {
     userId: string,
     examId: string,
     userRole?: Role,
+    accessCode?: string,
   ): Promise<
     { resumed: boolean } &
       Awaited<ReturnType<AttemptsService['buildSession']>>
@@ -145,6 +143,13 @@ export class AttemptsService {
       throw new ConflictException('Exam is closed');
     }
 
+    if (exam.accessCode && exam.accessCode.trim().length > 0) {
+      const providedCode = (accessCode ?? '').trim();
+      if (!providedCode || providedCode !== exam.accessCode.trim()) {
+        throw new ForbiddenException('Invalid or missing exam access code');
+      }
+    }
+
     const maxAttempts = exam.maxAttempts ?? 1;
     const submittedCount = await this.repo.countSubmitted(userId, examId);
     if (submittedCount >= maxAttempts) {
@@ -171,7 +176,7 @@ export class AttemptsService {
     });
     if (resumed && attempt.deadlineAt.getTime() <= Date.now()) {
       await this.finalize(attempt);
-      return this.start(userId, examId, userRole);
+      return this.start(userId, examId, userRole, accessCode);
     }
 
     if (!resumed && this.attemptExpiryQueue) {
