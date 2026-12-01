@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional } from 'class-validator';
+import { IsDateString, IsOptional, ValidateIf } from 'class-validator';
 
 export class ReopenExamDto {
   @ApiPropertyOptional({
@@ -7,5 +7,7 @@ export class ReopenExamDto {
     description: 'Optional new closing time when reopening',
   })
   @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
+  @IsDateString()
   closesAt?: string | null;
 }

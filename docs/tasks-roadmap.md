@@ -254,7 +254,7 @@ flowchart TD
 
 | **`TASK-10`** | Công thức Toán KaTeX & Code Lập trình | ✅ **Hoàn thành** | Đã nghiệm thu (Backend chuẩn hóa Markdown/LaTeX & chặn XSS; Frontend render KaTeX + highlight code) |
 
-| **`TASK-11`** | Giới hạn số lượt thi (`maxAttempts`) & Mã đề | ⏳ *Tự làm song song* | Chặn làm lại quá giới hạn, nhập mã code vào thi |
+| **`TASK-11`** | Giới hạn số lượt thi (`maxAttempts`) & Mã đề | ✅ **Hoàn thành** | Đã nghiệm thu (Backend validate `opensAt`/`closesAt`, `maxAttempts`, `accessCode`, trả về `attemptsUsed`/`remainingAttempts`/`requiresAccessCode`; Frontend cấu hình giới hạn, hiển thị lượt thi còn lại & nhập mã đề vào thi) |
 
 | **`TASK-14`** | Quản lý Lớp học (Classrooms & Members) | ⏳ *Tự làm song song* | Mã lớp 6 ký tự, mật khẩu lớp, duyệt thành viên |
 

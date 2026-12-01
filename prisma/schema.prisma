@@ -117,6 +117,7 @@ model Exam {
   opensAt          DateTime?
   closesAt         DateTime?
   maxAttempts      Int        @default(1)
+  accessCode       String?
   enableProctoring Boolean    @default(true)
   maxViolations    Int        @default(3)
   createdAt        DateTime   @default(now())

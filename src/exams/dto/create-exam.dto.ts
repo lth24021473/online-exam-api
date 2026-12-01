@@ -1,12 +1,14 @@
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
+  IsDateString,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -37,10 +39,14 @@ export class CreateExamDto {
 
   @ApiPropertyOptional({ example: '2026-10-20T08:00:00.000Z' })
   @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
+  @IsDateString()
   opensAt?: string | null;
 
   @ApiPropertyOptional({ example: '2026-10-20T17:00:00.000Z' })
   @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
+  @IsDateString()
   closesAt?: string | null;
 
   @ApiPropertyOptional({ example: 1, default: 1 })
@@ -48,6 +54,22 @@ export class CreateExamDto {
   @IsInt()
   @Min(1)
   maxAttempts?: number;
+
+  @ApiPropertyOptional({
+    example: 'MATH-2026',
+    maxLength: 50,
+    description: 'Optional access code required for students to start the exam',
+  })
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
+  @IsString()
+  @MaxLength(50)
+  accessCode?: string | null;
 
   @ApiPropertyOptional({ example: true, default: true, description: 'Enable proctoring' })
   @IsOptional()
