@@ -21,18 +21,17 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
 import { Throttle } from '@nestjs/throttler';
+import { Role } from '@prisma/client';
+import { ParseObjectIdPipe } from '../attempts/parse-object-id.pipe';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/jwt-auth.guard';
-import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { ParseObjectIdPipe } from '../attempts/parse-object-id.pipe';
+import { RolesGuard } from '../auth/roles.guard';
+import { ExamsService } from '../exams/exams.service';
 import { ClassroomsService } from './classrooms.service';
 import { CreateClassroomDto } from './dto/create-classroom.dto';
 import { JoinClassroomDto } from './dto/join-classroom.dto';
-import { stripPassword } from './classrooms.util';
-import { ExamsService } from '../exams/exams.service';
 
 @ApiTags('Classrooms')
 @ApiBearerAuth()
@@ -75,9 +74,8 @@ export class ClassroomsController {
   @Roles(Role.STUDENT, Role.EXAM_MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Danh sách lớp học đã tham gia' })
   @ApiOkResponse({ description: 'Danh sách các lớp học người dùng đã tham gia' })
-  async findJoined(@Req() req: AuthenticatedRequest) {
-    const classrooms = await this.classroomsService.findJoined(req.user.id);
-    return classrooms.map((classroom: any) => stripPassword(classroom));
+  findJoined(@Req() req: AuthenticatedRequest) {
+    return this.classroomsService.findJoined(req.user.id);
   }
 
   @Post('join')
@@ -87,9 +85,8 @@ export class ClassroomsController {
   @ApiOkResponse({ description: 'Tham gia lớp học thành công' })
   @ApiNotFoundResponse({ description: 'Mã lớp không tồn tại' })
   @ApiConflictResponse({ description: 'Đã tham gia lớp học từ trước' })
-  async join(@Req() req: AuthenticatedRequest, @Body() dto: JoinClassroomDto) {
-    const classroom = await this.classroomsService.join(req.user.id, dto);
-    return stripPassword(classroom as any);
+  join(@Req() req: AuthenticatedRequest, @Body() dto: JoinClassroomDto) {
+    return this.classroomsService.join(req.user.id, dto);
   }
 
   @Get(':id')
@@ -100,23 +97,15 @@ export class ClassroomsController {
   @ApiForbiddenResponse({
     description: 'Chỉ giáo viên quản lý hoặc thành viên mới có quyền xem',
   })
-  async findOne(
+  findOne(
     @Param('id', ParseObjectIdPipe) id: string,
     @Req() req: AuthenticatedRequest,
   ) {
-    const classroom = await this.classroomsService.assertAccess(
+    return this.classroomsService.assertAccess(
       id,
       req.user.id,
       req.user.role as Role,
     );
-
-    const result = { ...classroom };
-    const isOwnerOrAdmin =
-      req.user.role === Role.ADMIN || classroom.managerId === req.user.id;
-    if (!isOwnerOrAdmin) {
-      delete (result as any).password;
-    }
-    return result;
   }
 
   @Get(':id/members')
@@ -145,7 +134,7 @@ export class ClassroomsController {
   @ApiOkResponse({ description: 'Đã xóa học sinh khỏi lớp học' })
   @ApiNotFoundResponse({ description: 'Lớp học không tồn tại' })
   @ApiForbiddenResponse({ description: 'Bạn không quản lý lớp học này' })
-  async removeMember(
+  removeMember(
     @Param('id', ParseObjectIdPipe) id: string,
     @Param('userId', ParseObjectIdPipe) memberUserId: string,
     @Req() req: AuthenticatedRequest,
@@ -167,7 +156,7 @@ export class ClassroomsController {
   @ApiConflictResponse({
     description: 'Không thể xóa lớp đã có đề thi hoặc bài làm',
   })
-  async deleteClassroom(
+  deleteClassroom(
     @Param('id', ParseObjectIdPipe) id: string,
     @Req() req: AuthenticatedRequest,
   ) {

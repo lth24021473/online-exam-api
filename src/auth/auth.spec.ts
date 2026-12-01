@@ -8,7 +8,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { JwtAuthGuard } from './jwt-auth.guard';
-import { TokenRevocationService } from './token-revocation.service';
+import { AuthSessionService } from './auth-session.service';
 import { PrismaService } from '../database/prisma.service';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -16,7 +16,6 @@ import request from 'supertest';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
-import { UsersRepository } from '../users/users.repository';
 import { UsersController } from '../users/users.controller';
 import { StorageService } from '../storage/storage.service';
 import { RolesGuard } from './roles.guard';
@@ -74,12 +73,8 @@ describe('Authentication HTTP flow', () => {
   const mailService = {
     sendPasswordResetEmail: jest.fn(),
   };
-  const repository = {
-    findByEmail: jest.fn(),
-    findById: jest.fn(),
-    create: jest.fn(),
-  };
   const prismaUser = {
+    create: jest.fn(),
     findUnique: jest.fn(),
     updateMany: jest.fn(),
     update: jest.fn(),
@@ -104,7 +99,7 @@ describe('Authentication HTTP flow', () => {
         UsersService,
         JwtAuthGuard,
         RolesGuard,
-        TokenRevocationService,
+        AuthSessionService,
         {
           provide: PrismaService,
           useValue: {
@@ -113,7 +108,6 @@ describe('Authentication HTTP flow', () => {
             passwordResetToken,
           },
         },
-        { provide: UsersRepository, useValue: repository },
         { provide: MailService, useValue: mailService },
         {
           provide: StorageService,
@@ -173,16 +167,20 @@ describe('Authentication HTTP flow', () => {
       return savedUser;
     });
     savedUser = undefined;
-    repository.findById.mockImplementation(async (id) =>
-      savedUser?.id === id ? savedUser : null,
-    );
-    prismaUser.findUnique.mockImplementation(async ({ where }) =>
-      savedUser?.id === where.id ? savedUser : null,
-    );
-    repository.findByEmail.mockImplementation(async (email) =>
-      savedUser?.email === email ? savedUser : null,
-    );
-    repository.create.mockImplementation(async (data) => {
+    prismaUser.findUnique.mockImplementation(async ({ where, select }) => {
+      const matched =
+        (where.id !== undefined && savedUser?.id === where.id) ||
+        (where.email !== undefined && savedUser?.email === where.email)
+          ? savedUser
+          : null;
+      if (!matched || !select) return matched;
+      const projected: Record<string, any> = {};
+      for (const [key, enabled] of Object.entries(select)) {
+        if (enabled && key in matched) projected[key] = matched[key];
+      }
+      return projected;
+    });
+    prismaUser.create.mockImplementation(async ({ data }) => {
       savedUser = {
         id: '507f1f77bcf86cd799439011',
         role: 'STUDENT',
@@ -222,7 +220,6 @@ describe('Authentication HTTP flow', () => {
     const response = await me().expect(200);
     expect(response.body).toEqual(registered.body.user);
     expect(response.body).not.toHaveProperty('passwordHash');
-    expect(repository.findById).not.toHaveBeenCalled();
     passwordResetTokens.clear();
     passwordResetToken.deleteMany.mockImplementation(async ({ where }) => {
       for (const [key, value] of passwordResetTokens.entries()) {
@@ -274,15 +271,15 @@ describe('Authentication HTTP flow', () => {
     ];
     const revoked = jwt.sign(claims);
     await app
-      .get(TokenRevocationService)
-      .revoke(revoked, jwt.decode(revoked).exp!);
+      .get(AuthSessionService)
+      .revokeToken(revoked, jwt.decode(revoked).exp!);
     for (const token of [...tokens, revoked]) {
       await request(app.getHttpServer())
         .get('/api/v1/users/me')
         .set('Authorization', `Bearer ${token}`)
         .expect(401);
     }
-    expect(repository.findById).not.toHaveBeenCalled();
+    expect(prismaUser.findUnique).not.toHaveBeenCalled();
   });
 
   it.each([Role.STUDENT, Role.EXAM_MANAGER, Role.ADMIN])(
@@ -331,7 +328,7 @@ describe('Authentication HTTP flow', () => {
     expect(
       await bcrypt.compare(registration.password, savedUser.passwordHash),
     ).toBe(true);
-    expect(repository.create.mock.calls[0][0]).not.toHaveProperty('role');
+    expect(prismaUser.create.mock.calls[0][0].data).not.toHaveProperty('role');
     const login = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ email: registration.email, password: registration.password })
@@ -364,11 +361,11 @@ describe('Authentication HTTP flow', () => {
       .post('/api/v1/auth/register')
       .send(registration)
       .expect(409);
-    expect(repository.create).not.toHaveBeenCalled();
+    expect(prismaUser.create).not.toHaveBeenCalled();
   });
 
   it('handles a concurrent duplicate registration', async () => {
-    repository.create.mockRejectedValue(
+    prismaUser.create.mockRejectedValue(
       new Prisma.PrismaClientKnownRequestError('Duplicate', {
         code: 'P2002',
         clientVersion: '6.19.0',
@@ -394,7 +391,7 @@ describe('Authentication HTTP flow', () => {
       .post('/api/v1/auth/register')
       .send({ ...registration, ...change })
       .expect(400);
-    expect(repository.create).not.toHaveBeenCalled();
+    expect(prismaUser.create).not.toHaveBeenCalled();
   });
 
   it('requires all registration fields', async () => {
@@ -402,7 +399,7 @@ describe('Authentication HTTP flow', () => {
       .post('/api/v1/auth/register')
       .send({})
       .expect(400);
-    expect(repository.create).not.toHaveBeenCalled();
+    expect(prismaUser.create).not.toHaveBeenCalled();
   });
 
   it('revokes only the current token and permits a fresh login', async () => {

@@ -6,42 +6,28 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import { Queue } from 'bullmq';
 import {
   Attempt,
   AttemptStatus,
   ExamStatus,
   Prisma,
-  QuestionType,
   Role,
 } from '@prisma/client';
 import { ExamLeaderboardService } from '../exams/materialized-views/exam-leaderboard.service';
 import { RecordViolationDto } from './dto/record-violation.dto';
 import { AttemptsRepository } from './attempts.repository';
-import { isShuffledMapping } from './shuffling';
+import { AttemptAnswerBuffer } from './attempt-answer-buffer.service';
+import { AttemptExpiryService } from './attempt-expiry.service';
 import {
-  GRADING_STRATEGY,
-  StandardGradingStrategy,
   MAX_SCORE,
-} from './grading';
-import {
-  evaluateQuestionCredit,
-  resolveSelectedOptionIds,
-} from './grading/standard-grading.strategy';
-import type { GradingStrategy } from './grading';
-import {
-  deserializeBufferedAnswer,
-  serializeBufferedAnswer,
-} from './answer-save.worker';
-import {
-  QUEUE_ATTEMPT_EXPIRY,
-  QUEUE_ANSWER_SAVE,
-  JOB_EXPIRE_ATTEMPT,
-  JOB_SAVE_ANSWER,
-} from '../queue/queue.constants';
-import { RedisService } from '../redis/redis.service';
+  buildResultReview,
+  buildSessionPaper,
+  calculateAttemptScore,
+  resolveSelectionToOptionIds,
+} from './attempt-paper';
+import { ClassroomsService } from '../classrooms/classrooms.service';
 import { ExamCacheService } from '../exams/exam-cache.service';
 
 export { MAX_SCORE };
@@ -62,32 +48,21 @@ type OwnedAttempt = NonNullable<
 @Injectable()
 export class AttemptsService {
   private readonly logger = new Logger(AttemptsService.name);
-  private readonly gradingStrategy: GradingStrategy;
 
   constructor(
     private readonly repo: AttemptsRepository,
     @Optional()
-    @Inject(GRADING_STRATEGY)
-    gradingStrategy?: GradingStrategy,
-    @Optional()
     private readonly leaderboardService?: ExamLeaderboardService,
     @Optional()
-    @InjectQueue(QUEUE_ATTEMPT_EXPIRY)
-    private readonly attemptExpiryQueue?: Queue,
+    @Inject(forwardRef(() => AttemptExpiryService))
+    private readonly attemptExpiry?: AttemptExpiryService,
     @Optional()
-    @InjectQueue(QUEUE_ANSWER_SAVE)
-    private readonly answerSaveQueue?: Queue,
-    @Optional()
-    private readonly redisService?: RedisService,
+    private readonly answerBuffer?: AttemptAnswerBuffer,
     @Optional()
     private readonly examCache?: ExamCacheService,
-  ) {
-    this.gradingStrategy = gradingStrategy ?? new StandardGradingStrategy();
-  }
-
-  getGradingStrategy(): GradingStrategy {
-    return this.gradingStrategy;
-  }
+    @Optional()
+    private readonly classroomsService?: ClassroomsService,
+  ) {}
 
   async start(
     userId: string,
@@ -104,10 +79,9 @@ export class AttemptsService {
     }
 
     if (exam.classroomId) {
-      const isMember = await this.repo.isClassroomMember(
-        exam.classroomId,
-        userId,
-      );
+      const isMember = this.classroomsService
+        ? await this.classroomsService.isMember(exam.classroomId, userId)
+        : false;
       const isOwner = exam.managerId === userId;
       let isAdmin = false;
       if (!isMember && !isOwner) {
@@ -126,14 +100,11 @@ export class AttemptsService {
     const existing = await this.repo.findInProgress(userId, examId);
     if (existing) {
       if (existing.deadlineAt.getTime() > Date.now()) {
-        // Resume the running attempt instead of creating a duplicate.
         return { resumed: true, ...(await this.buildSession(existing, exam)) };
       }
       await this.finalize(existing);
     }
 
-    // Closing an exam prevents new attempts while allowing a student to
-    // reload and finish the active attempt they already started.
     if (exam.status !== ExamStatus.PUBLISHED) {
       throw new ConflictException('Exam is closed');
     }
@@ -182,18 +153,11 @@ export class AttemptsService {
       return this.start(userId, examId, userRole, accessCode);
     }
 
-    if (!resumed && this.attemptExpiryQueue) {
-      const delay = Math.max(0, attempt.deadlineAt.getTime() - Date.now());
-      await this.attemptExpiryQueue.add(
-        JOB_EXPIRE_ATTEMPT,
-        {
-          attemptId: attempt.id,
-          examId: attempt.examId,
-        },
-        {
-          delay,
-          jobId: `expire-${attempt.id}`,
-        },
+    if (!resumed) {
+      await this.attemptExpiry?.scheduleExpiry(
+        attempt.id,
+        attempt.examId,
+        attempt.deadlineAt,
       );
     }
 
@@ -220,92 +184,30 @@ export class AttemptsService {
     );
     if (!question) throw new NotFoundException('Question not found in exam');
 
-    const questionType = question.type ?? QuestionType.SINGLE_CHOICE;
-    const rawIndices = Array.isArray(selection) ? selection : [selection];
-    const selectedOptionIndices = Array.from(new Set(rawIndices));
-
-    if (selectedOptionIndices.length === 0) {
-      throw new ConflictException('Selected option does not exist');
-    }
-
-    if (
-      questionType !== QuestionType.MULTIPLE_CHOICE &&
-      selectedOptionIndices.length !== 1
-    ) {
-      throw new ConflictException(
-        'Single-choice question accepts only one selected option',
+    const { selectedOptionIds, selectedOptionIndices, isMulti } =
+      resolveSelectionToOptionIds(
+        question,
+        selection,
+        attempt.shuffledMapping,
       );
-    }
-
-    const selectedOptionIds: string[] = [];
-    if (isShuffledMapping(attempt.shuffledMapping)) {
-      const qMap = attempt.shuffledMapping.find(
-        (m) => m.questionId === questionId,
-      );
-      if (!qMap) {
-        throw new ConflictException('Selected option does not exist');
-      }
-      for (const idx of selectedOptionIndices) {
-        if (!Number.isInteger(idx) || idx < 0 || idx >= qMap.optionIds.length) {
-          throw new ConflictException('Selected option does not exist');
-        }
-        const optId = qMap.optionIds[idx];
-        const optionExists = question.options.some((o) => o.id === optId);
-        if (!optionExists) {
-          throw new ConflictException('Selected option does not exist');
-        }
-        selectedOptionIds.push(optId);
-      }
-    } else {
-      for (const idx of selectedOptionIndices) {
-        const option = question.options.find((o) => o.position === idx);
-        if (!Number.isInteger(idx) || idx < 0 || !option) {
-          throw new ConflictException('Selected option does not exist');
-        }
-        selectedOptionIds.push(option.id);
-      }
-    }
 
     const selectedOptionId = selectedOptionIds[0];
     const selectedOptionIndex = selectedOptionIndices[0];
-    const isMulti =
-      questionType === QuestionType.MULTIPLE_CHOICE ||
-      selectedOptionIds.length > 1;
-    const savedAt = new Date();
 
-    // TV2-04: Write-Behind Buffer via Redis Hash (< 5ms latency)
-    if (this.redisService) {
-      try {
-        const hashKey = `attempt:${attemptId}:answers`;
-        await this.redisService.hset(
-          hashKey,
-          questionId,
-          serializeBufferedAnswer(selectedOptionIds),
-        );
-        // Retain Redis Hash buffer for 24 hours
-        await this.redisService.expire(hashKey, 86400);
-
-        // Dispatch background job for batch database persistence (Load Leveling)
-        if (this.answerSaveQueue) {
-          await this.answerSaveQueue.add(JOB_SAVE_ANSWER, {
-            attemptId,
-            userId,
-            questionId,
-            selectedOptionId,
-            ...(isMulti ? { selectedOptionIds } : {}),
-            savedAt: savedAt.getTime(),
-          });
-        }
-
-        return {
-          questionId,
-          selectedOptionIndex,
-          selectedOptionIndices,
-          savedAt,
-        };
-      } catch {
-        // Fallback to direct synchronous persistence if Redis is unreachable
-      }
+    if (this.answerBuffer) {
+      const saved = await this.answerBuffer.save({
+        attemptId,
+        userId,
+        questionId,
+        selectedOptionIds,
+        isMulti,
+      });
+      return {
+        questionId: saved.questionId,
+        selectedOptionIndex,
+        selectedOptionIndices,
+        savedAt: saved.savedAt,
+      };
     }
 
     const answer = isMulti
@@ -335,13 +237,9 @@ export class AttemptsService {
     if (attempt.status === AttemptStatus.CANCELLED) {
       throw new ConflictException('Cancelled attempts cannot be submitted');
     }
-    // Idempotent: submitting twice just returns the existing result.
     if (attempt.status === AttemptStatus.SUBMITTED) {
       return this.buildResult(attempt);
     }
-
-    // TV2-05: Flush Redis Hash buffer → MongoDB before grading (data consistency)
-    await this.flushAnswerBuffer(attempt.id, attempt.userId);
 
     const submitted = await this.finalize(attempt);
     return this.buildResult(submitted);
@@ -359,6 +257,7 @@ export class AttemptsService {
     if (cancelled === 0) {
       throw new ConflictException('Attempt was already submitted or cancelled');
     }
+    await this.attemptExpiry?.cancelExpiry(attemptId);
   }
 
   async getResult(userId: string, attemptId: string) {
@@ -375,63 +274,9 @@ export class AttemptsService {
     return this.buildResult(attempt);
   }
 
-  /** Finalize a single expired attempt (used by the background auto-finalizer & worker). */
+  /** Finalize a single expired attempt (used by the expiry module). */
   async finalizeExpiredAttempt(attempt: Attempt) {
-    // TV2-05: Flush Redis buffer before auto-grading expired attempt
-    await this.flushAnswerBuffer(attempt.id, attempt.userId);
     return this.finalize(attempt, 'TIME_EXPIRED');
-  }
-
-  /**
-   * TV2-05: Flush all buffered answers from Redis Hash → MongoDB,
-   * then delete the Redis Hash to reclaim memory.
-   * - Redis errors (unavailable / ECONNREFUSED): swallowed silently — MongoDB already has
-   *   whatever was persisted synchronously via the write-behind worker.
-   * - Database errors that are NOT "attempt inactive" (concurrent submit/cancel): re-thrown so
-   *   the caller is notified of unexpected failures.
-   */
-  async flushAnswerBuffer(attemptId: string, userId: string): Promise<void> {
-    if (!this.redisService) return;
-
-    const hashKey = `attempt:${attemptId}:answers`;
-
-    // --- Step 1: Read Redis Hash (Redis errors → silent fallback) ---
-    let entries: [string, string][] = [];
-    try {
-      const buffered = await this.redisService.hgetall(hashKey);
-      entries = Object.entries(buffered ?? {});
-    } catch {
-      // Redis unavailable — proceed without flushing; MongoDB retains whatever the
-      // write-behind worker already persisted.
-      return;
-    }
-
-    // --- Step 2: Persist to MongoDB (DB errors → propagate unless attempt is inactive) ---
-    if (entries.length > 0) {
-      const answers = entries.map(([questionId, rawValue]) => ({
-        questionId,
-        ...deserializeBufferedAnswer(rawValue),
-      }));
-      try {
-        await this.repo.upsertAnswersBatch(attemptId, userId, answers);
-      } catch (dbErr: any) {
-        // Concurrent submit/cancel race — attempt is no longer active; skip gracefully
-        const isInactive =
-          dbErr?.message?.includes('no longer active') ||
-          dbErr?.message?.includes('not active') ||
-          dbErr?.constructor?.name === 'ConflictException';
-        if (!isInactive) throw dbErr;
-        // Inactive attempt: skip cleanup as well (attempt already finalized)
-        return;
-      }
-    }
-
-    // --- Step 3: Cleanup — delete Redis Hash to reclaim RAM (best-effort) ---
-    try {
-      await this.redisService.del(hashKey);
-    } catch {
-      // Non-fatal if Redis is degraded at this point
-    }
   }
 
   async getHistory(
@@ -478,144 +323,23 @@ export class AttemptsService {
   }
 
   private async buildSession(attempt: Attempt, exam: ExamInfo) {
-    // The student view of the exam (answer key stripped) is cached by
-    // ExamsService.findOne; reuse its questions when available.
     const cachedQuestions = this.examCache
-      ? await this.examCache.getStudentQuestions?.(attempt.examId) ?? null
+      ? (await this.examCache.getStudentQuestions?.(attempt.examId)) ?? null
       : null;
     const [questions, dbAnswers] = await Promise.all([
       cachedQuestions ?? this.repo.listQuestions(attempt.examId),
       this.repo.listAnswers(attempt.id),
     ]);
 
-    let answers = dbAnswers;
-    if (this.redisService) {
-      try {
-        const buffered = await this.redisService.hgetall(
-          `attempt:${attempt.id}:answers`,
-        );
-        if (buffered && Object.keys(buffered).length > 0) {
-          const answerMap = new Map(
-            dbAnswers.map((a) => [a.questionId, { ...a }]),
-          );
-          for (const [qId, rawVal] of Object.entries(buffered)) {
-            const { selectedOptionId: optId, selectedOptionIds: optIds } =
-              deserializeBufferedAnswer(rawVal);
-            const existing = answerMap.get(qId);
-            if (existing) {
-              existing.selectedOptionId = optId;
-              existing.selectedOptionIds = optIds ?? [optId];
-            } else {
-              const q = questions.find((item) => item.id === qId);
-              const opt = q?.options.find((o) => o.id === optId);
-              answerMap.set(qId, {
-                attemptId: attempt.id,
-                questionId: qId,
-                selectedOptionId: optId,
-                selectedOptionIds: optIds ?? [optId],
-                updatedAt: new Date(),
-                selectedOption: { position: opt ? opt.position : 0 },
-              } as any);
-            }
-          }
-          answers = Array.from(answerMap.values());
-        }
-      } catch {
-        // Fallback to db answers if Redis lookup fails
-      }
-    }
+    const answers = this.answerBuffer
+      ? await this.answerBuffer.overlaySessionAnswers(
+          attempt.id,
+          dbAnswers,
+          questions,
+        )
+      : dbAnswers;
 
-    let sessionQuestions: {
-      id: string;
-      type: QuestionType;
-      content: string;
-      position: number;
-      options: string[];
-    }[];
-
-    let sessionAnswers: {
-      questionId: string;
-      selectedOptionIndex: number;
-      selectedOptionIndices: number[];
-    }[];
-
-    if (isShuffledMapping(attempt.shuffledMapping)) {
-      const mapping = attempt.shuffledMapping;
-      const questionDict = new Map(questions.map((q) => [q.id, q]));
-
-      sessionQuestions = mapping
-        .map((m, index) => {
-          const q = questionDict.get(m.questionId);
-          if (!q) return null;
-          const optDict = new Map(q.options.map((o) => [o.id, o]));
-          const shuffledOptions = m.optionIds
-            .map((optId) => optDict.get(optId)?.content)
-            .filter((c): c is string => c !== undefined);
-
-          return {
-            id: q.id,
-            type: q.type ?? QuestionType.SINGLE_CHOICE,
-            content: q.content,
-            position: index + 1,
-            options: shuffledOptions,
-          };
-        })
-        .filter((q): q is NonNullable<typeof q> => q !== null);
-
-      const mappingDict = new Map(
-        mapping.map((m) => [m.questionId, m.optionIds]),
-      );
-
-      sessionAnswers = answers.map((answer) => {
-        const { questionId, selectedOption } = answer;
-        const selectedIds = resolveSelectedOptionIds(answer);
-        const optionIds = mappingDict.get(questionId);
-        if (optionIds) {
-          const indices = selectedIds
-            .map((id) => optionIds.indexOf(id))
-            .filter((idx) => idx !== -1);
-          if (indices.length > 0) {
-            return {
-              questionId,
-              selectedOptionIndex: indices[0],
-              selectedOptionIndices: indices,
-            };
-          }
-        }
-        return {
-          questionId,
-          selectedOptionIndex: selectedOption.position,
-          selectedOptionIndices: [selectedOption.position],
-        };
-      });
-    } else {
-      const questionDict = new Map(questions.map((q) => [q.id, q]));
-      sessionQuestions = questions.map((q) => ({
-        id: q.id,
-        type: q.type ?? QuestionType.SINGLE_CHOICE,
-        content: q.content,
-        position: q.position,
-        options: q.options.map((o) => o.content),
-      }));
-
-      sessionAnswers = answers.map((answer) => {
-        const { questionId, selectedOption } = answer;
-        const q = questionDict.get(questionId);
-        const selectedIds = resolveSelectedOptionIds(answer);
-        const indices = q
-          ? selectedIds
-              .map((id) => q.options.find((o) => o.id === id)?.position)
-              .filter((pos): pos is number => pos !== undefined)
-          : [];
-        const finalIndices =
-          indices.length > 0 ? indices : [selectedOption.position];
-        return {
-          questionId,
-          selectedOptionIndex: finalIndices[0],
-          selectedOptionIndices: finalIndices,
-        };
-      });
-    }
+    const paper = buildSessionPaper(questions, answers, attempt.shuffledMapping);
 
     return {
       attempt: {
@@ -636,22 +360,23 @@ export class AttemptsService {
         enableProctoring: exam.enableProctoring ?? true,
         maxViolations: exam.maxViolations ?? 3,
       },
-      questions: sessionQuestions,
-      answers: sessionAnswers,
+      questions: paper.questions,
+      answers: paper.answers,
     };
   }
 
   private async finalize(attempt: Attempt, terminatedReason?: string) {
+    await this.answerBuffer?.flush(attempt.id, attempt.userId);
+
     const finalized = await this.repo.submitInProgress(
       attempt.id,
       attempt.userId,
       (questions, answers, current) => {
-        const { score, correctCount, incorrectCount } =
-          this.gradingStrategy.calculateScore(
-            questions,
-            answers,
-            current.totalQuestions,
-          );
+        const { score, correctCount, incorrectCount } = calculateAttemptScore(
+          questions,
+          answers,
+          current.totalQuestions,
+        );
         const now = new Date();
         const reason =
           terminatedReason ??
@@ -669,6 +394,7 @@ export class AttemptsService {
       },
     );
 
+    await this.attemptExpiry?.cancelExpiry(finalized.id);
     this.triggerLeaderboardUpdate(finalized);
 
     return finalized;
@@ -687,7 +413,6 @@ export class AttemptsService {
     (async () => {
       try {
         await leaderboardService.updateLeaderboardOnSubmission(attempt);
-        await leaderboardService.recalculateSummaryStats(attempt.examId);
       } catch (error) {
         this.logger.error(
           `Failed to update leaderboard or summary stats for attempt ${attempt.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -707,98 +432,12 @@ export class AttemptsService {
       this.repo.listQuestionsWithKey(attempt.examId),
       this.repo.listAnswers(attempt.id),
     ]);
-    const answerByQuestion = new Map(answers.map((a) => [a.questionId, a]));
 
-    let resultQuestions: {
-      id: string;
-      type: QuestionType;
-      position: number;
-      content: string;
-      options: string[];
-      selectedOptionIndex: number | null;
-      selectedOptionIndices: number[];
-      correctOptionIndex: number | null;
-      correctOptionIndices: number[];
-      earnedCredit: number;
-      isCorrect: boolean;
-    }[];
-
-    if (isShuffledMapping(attempt.shuffledMapping)) {
-      const mapping = attempt.shuffledMapping;
-      const questionDict = new Map(questions.map((q) => [q.id, q]));
-
-      resultQuestions = mapping
-        .map((m, index) => {
-          const q = questionDict.get(m.questionId);
-          if (!q) return null;
-          const optDict = new Map(q.options.map((o) => [o.id, o]));
-          const selectedIds = resolveSelectedOptionIds(
-            answerByQuestion.get(q.id),
-          );
-          const correctOptions = q.options.filter((o) => o.isCorrect);
-
-          const shuffledOptions = m.optionIds
-            .map((optId) => optDict.get(optId))
-            .filter((o): o is NonNullable<typeof o> => o !== undefined);
-
-          const selectedOptionIndices = selectedIds
-            .map((id) => m.optionIds.indexOf(id))
-            .filter((idx) => idx !== -1);
-          const correctOptionIndices = correctOptions
-            .map((o) => m.optionIds.indexOf(o.id))
-            .filter((idx) => idx !== -1);
-
-          const { credit, isCorrect } = evaluateQuestionCredit(q, selectedIds);
-
-          return {
-            id: q.id,
-            type: q.type ?? QuestionType.SINGLE_CHOICE,
-            position: index + 1,
-            content: q.content,
-            options: shuffledOptions.map((o) => o.content),
-            selectedOptionIndex:
-              selectedOptionIndices.length > 0
-                ? selectedOptionIndices[0]
-                : null,
-            selectedOptionIndices,
-            correctOptionIndex:
-              correctOptionIndices.length > 0 ? correctOptionIndices[0] : null,
-            correctOptionIndices,
-            earnedCredit: Math.round(credit * 100) / 100,
-            isCorrect,
-          };
-        })
-        .filter((q): q is NonNullable<typeof q> => q !== null);
-    } else {
-      resultQuestions = questions.map((q) => {
-        const selectedIds = resolveSelectedOptionIds(
-          answerByQuestion.get(q.id),
-        );
-        const selectedOptionIndices = selectedIds
-          .map((id) => q.options.find((o) => o.id === id)?.position)
-          .filter((pos): pos is number => pos !== undefined);
-        const correctOptionIndices = q.options
-          .filter((o) => o.isCorrect)
-          .map((o) => o.position);
-        const { credit, isCorrect } = evaluateQuestionCredit(q, selectedIds);
-
-        return {
-          id: q.id,
-          type: q.type ?? QuestionType.SINGLE_CHOICE,
-          position: q.position,
-          content: q.content,
-          options: q.options.map((o) => o.content),
-          selectedOptionIndex:
-            selectedOptionIndices.length > 0 ? selectedOptionIndices[0] : null,
-          selectedOptionIndices,
-          correctOptionIndex:
-            correctOptionIndices.length > 0 ? correctOptionIndices[0] : null,
-          correctOptionIndices,
-          earnedCredit: Math.round(credit * 100) / 100,
-          isCorrect,
-        };
-      });
-    }
+    const resultQuestions = buildResultReview(
+      questions,
+      answers,
+      attempt.shuffledMapping,
+    );
 
     return {
       attempt: {
@@ -823,6 +462,7 @@ export class AttemptsService {
       questions: resultQuestions,
     };
   }
+
   async recordViolation(
     userId: string,
     attemptId: string,

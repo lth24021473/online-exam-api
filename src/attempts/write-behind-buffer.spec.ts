@@ -3,15 +3,17 @@ import { AttemptStatus, ExamStatus } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { AttemptsService } from './attempts.service';
 import { AttemptsRepository } from './attempts.repository';
+import { AttemptAnswerBuffer } from './attempt-answer-buffer.service';
 import { RedisService } from '../redis/redis.service';
 import { JOB_SAVE_ANSWER } from '../queue/queue.constants';
-import { ShuffledMapping } from './shuffling';
+import { ShuffledMapping } from './attempt-paper';
 
 describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
   let service: AttemptsService;
   let repo: jest.Mocked<Partial<AttemptsRepository>>;
   let redisService: jest.Mocked<Partial<RedisService>>;
   let answerSaveQueue: jest.Mocked<Partial<Queue>>;
+  let answerBuffer: AttemptAnswerBuffer;
 
   const mockExam = {
     id: 'exam-101',
@@ -61,7 +63,7 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
     userId: 'student-42',
     examId: 'exam-101',
     status: AttemptStatus.IN_PROGRESS,
-    deadlineAt: new Date(Date.now() + 60 * 60 * 1000), // 1 hour from now
+    deadlineAt: new Date(Date.now() + 60 * 60 * 1000),
     startedAt: new Date(Date.now() - 5 * 60 * 1000),
     totalQuestions: 2,
     shuffledMapping,
@@ -77,7 +79,7 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
     repo = {
       findById: jest.fn().mockResolvedValue({ ...mockAttempt } as any),
       findExamForStart: jest.fn().mockResolvedValue(mockExam as any),
-      findQuestionInExam: jest.fn().mockImplementation((examId, questionId) => {
+      findQuestionInExam: jest.fn().mockImplementation((_examId, questionId) => {
         const found = rawQuestions.find((q) => q.id === questionId);
         return Promise.resolve(found || null);
       }),
@@ -102,21 +104,19 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
       add: jest.fn().mockResolvedValue({ id: 'job-123' } as any),
     };
 
-    service = new AttemptsService(
+    answerBuffer = new AttemptAnswerBuffer(
       repo as AttemptsRepository,
-      undefined,
-      undefined,
-      undefined,
-      answerSaveQueue as Queue,
       redisService as RedisService,
+      answerSaveQueue as Queue,
     );
+
+    service = new AttemptsService(repo as AttemptsRepository, undefined, undefined, answerBuffer);
   });
 
   describe('Write-Behind Buffer (Redis Hash + Queue)', () => {
-    it('saves directly to Redis Hash attempt:{attemptId}:answers and queues job to BullMQ (< 5ms latency)', async () => {
+    it('saves directly to Redis Hash and queues job to BullMQ (< 5ms latency)', async () => {
       const startTime = performance.now();
 
-      // Student selects index 2 in UI, which corresponds to opt-1b in shuffledMapping: ['opt-1c', 'opt-1a', 'opt-1b']
       const result = await service.saveAnswer(
         'student-42',
         'attempt-999',
@@ -125,24 +125,17 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
       );
 
       const elapsed = performance.now() - startTime;
+      expect(elapsed).toBeLessThan(50);
 
-      // Assert ultra-low latency (< 5ms)
-      expect(elapsed).toBeLessThan(50); // Generous margin for test runner, typically < 2ms
-
-      // Assert saved to Redis Hash
       expect(redisService.hset).toHaveBeenCalledWith(
         'attempt:attempt-999:answers',
         'q1',
         'opt-1b',
       );
-
-      // Assert TTL retention set on Redis Hash
       expect(redisService.expire).toHaveBeenCalledWith(
         'attempt:attempt-999:answers',
         86400,
       );
-
-      // Assert job queued to BullMQ answer-save-queue
       expect(answerSaveQueue.add).toHaveBeenCalledWith(
         JOB_SAVE_ANSWER,
         expect.objectContaining({
@@ -153,8 +146,6 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
           savedAt: expect.any(Number),
         }),
       );
-
-      // Assert HTTP 200 payload returned immediately without synchronous MongoDB upsert
       expect(repo.upsertAnswer).not.toHaveBeenCalled();
       expect(result).toMatchObject({
         questionId: 'q1',
@@ -169,7 +160,6 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
         shuffledMapping: null,
       } as any);
 
-      // Standard non-shuffled: index 1 is position 1 -> opt-1b
       const result = await service.saveAnswer(
         'student-42',
         'attempt-999',
@@ -197,7 +187,6 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
         2,
       );
 
-      // Successfully falls back to MongoDB upsert
       expect(repo.upsertAnswer).toHaveBeenCalledWith(
         'attempt-999',
         'student-42',
@@ -207,16 +196,10 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
       expect(result.questionId).toBe('q1');
     });
 
-    it('falls back to direct database upsert when RedisService is not provided', async () => {
-      const serviceWithoutRedis = new AttemptsService(
-        repo as AttemptsRepository,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-      );
+    it('falls back to direct database upsert when AttemptAnswerBuffer is not provided', async () => {
+      const serviceWithoutBuffer = new AttemptsService(repo as AttemptsRepository);
 
-      const result = await serviceWithoutRedis.saveAnswer(
+      const result = await serviceWithoutBuffer.saveAnswer(
         'student-42',
         'attempt-999',
         'q1',
@@ -248,7 +231,7 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
     it('rejects saveAnswer with ConflictException if attempt deadline has passed', async () => {
       repo.findById = jest.fn().mockResolvedValue({
         ...mockAttempt,
-        deadlineAt: new Date(Date.now() - 1000), // expired 1s ago
+        deadlineAt: new Date(Date.now() - 1000),
       } as any);
 
       await expect(
@@ -296,7 +279,6 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
 
   describe('Session Reload & Read-Your-Writes Consistency', () => {
     it('merges uncommitted Redis Hash answers into session when student reloads or resumes', async () => {
-      // MongoDB currently only has answer for q1
       repo.listAnswers = jest.fn().mockResolvedValue([
         {
           questionId: 'q1',
@@ -305,7 +287,6 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
         },
       ] as any);
 
-      // Redis Hash has uncommitted recent answer for q2 ('opt-2a')
       redisService.hgetall = jest.fn().mockResolvedValue({
         q2: 'opt-2a',
       });
@@ -314,13 +295,9 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
         .fn()
         .mockResolvedValue({ ...mockAttempt } as any);
 
-      const session = await service.start(
-        'student-42',
-        'exam-101',
-      );
+      const session = await service.start('student-42', 'exam-101');
 
       expect(session.resumed).toBe(true);
-      // Both answers are present in session
       expect(session.answers).toHaveLength(2);
       expect(session.answers).toContainEqual(
         expect.objectContaining({ questionId: 'q1' }),

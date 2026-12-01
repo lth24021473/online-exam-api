@@ -1,22 +1,24 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { ExamStatus, Prisma, QuestionType, Role } from '@prisma/client';
-
-import { ExamsService } from '../exams.service';
+import { PrismaService } from '../../database/prisma.service';
+import { lockExamStatus, retryExamWrite } from '../exam-write-conflict';
 import { ExamCacheService } from '../exam-cache.service';
-import { QuestionsRepository } from './questions.repository';
+import { ExamsService } from '../exams.service';
+import { resolveValidCorrectIndices } from '../question-validity';
 import { CreateQuestionDto } from './dto/create-question.dto';
 import { UpdateQuestionDto } from './dto/update-question.dto';
 
 @Injectable()
 export class QuestionsService {
   constructor(
-    private readonly questionsRepository: QuestionsRepository,
+    private readonly prisma: PrismaService,
     private readonly examsService: ExamsService,
     @Optional()
     private readonly examCache?: ExamCacheService,
@@ -41,6 +43,25 @@ export class QuestionsService {
     return exam;
   }
 
+  private findQuestionById(id: string) {
+    return this.prisma.question.findUnique({
+      where: { id },
+      include: {
+        options: {
+          orderBy: { position: 'asc' },
+        },
+      },
+    });
+  }
+
+  private existsByPosition(examId: string, position: number) {
+    return this.prisma.question.findUnique({
+      where: {
+        examId_position: { examId, position },
+      },
+    });
+  }
+
   async findAll(
     examId: string,
     managerId: string,
@@ -48,7 +69,15 @@ export class QuestionsService {
   ) {
     await this.assertAccessibleExam(examId, managerId, role);
 
-    return this.questionsRepository.findByExam(examId);
+    return this.prisma.question.findMany({
+      where: { examId },
+      include: {
+        options: {
+          orderBy: { position: 'asc' },
+        },
+      },
+      orderBy: { position: 'asc' },
+    });
   }
 
   async findOne(
@@ -59,83 +88,12 @@ export class QuestionsService {
   ) {
     await this.assertAccessibleExam(examId, managerId, role);
 
-    const question = await this.questionsRepository.findById(id);
-
+    const question = await this.findQuestionById(id);
     if (!question || question.examId !== examId) {
       throw new NotFoundException('Question not found');
     }
 
     return question;
-  }
-
-  private resolveCorrectIndices(
-    type: QuestionType,
-    optionsLength: number,
-    correctOptionIndex?: number,
-    correctOptionIndices?: number[],
-    fallbackIndices?: number[],
-  ): number[] {
-    let rawIndices: number[];
-
-    if (correctOptionIndices !== undefined) {
-      rawIndices = correctOptionIndices;
-    } else if (correctOptionIndex !== undefined) {
-      rawIndices = [correctOptionIndex];
-    } else if (fallbackIndices !== undefined && fallbackIndices.length > 0) {
-      rawIndices = fallbackIndices;
-    } else {
-      throw new BadRequestException(
-        'correctOptionIndex or correctOptionIndices is required',
-      );
-    }
-
-    const uniqueIndices = Array.from(new Set(rawIndices));
-    if (uniqueIndices.length !== rawIndices.length) {
-      throw new BadRequestException(
-        'correctOptionIndices must not contain duplicate values',
-      );
-    }
-
-    if (uniqueIndices.some((idx) => idx < 0 || idx >= optionsLength)) {
-      throw new BadRequestException('correctOptionIndex is out of range');
-    }
-
-    if (type === QuestionType.TRUE_FALSE) {
-      if (optionsLength !== 2) {
-        throw new BadRequestException(
-          'TRUE_FALSE question must have exactly 2 options',
-        );
-      }
-      if (uniqueIndices.length !== 1) {
-        throw new BadRequestException(
-          'TRUE_FALSE question must have exactly one correct option',
-        );
-      }
-    } else if (type === QuestionType.SINGLE_CHOICE) {
-      if (optionsLength < 2) {
-        throw new BadRequestException(
-          'SINGLE_CHOICE question must have at least 2 options',
-        );
-      }
-      if (uniqueIndices.length !== 1) {
-        throw new BadRequestException(
-          'SINGLE_CHOICE question must have exactly one correct option',
-        );
-      }
-    } else if (type === QuestionType.MULTIPLE_CHOICE) {
-      if (optionsLength < 2) {
-        throw new BadRequestException(
-          'MULTIPLE_CHOICE question must have at least 2 options',
-        );
-      }
-      if (uniqueIndices.length < 1) {
-        throw new BadRequestException(
-          'MULTIPLE_CHOICE question must have at least one correct option',
-        );
-      }
-    }
-
-    return uniqueIndices;
   }
 
   async create(
@@ -147,7 +105,7 @@ export class QuestionsService {
     await this.assertAccessibleExam(examId, managerId, role, true);
 
     const type = dto.type ?? QuestionType.SINGLE_CHOICE;
-    const correctIndices = this.resolveCorrectIndices(
+    const correctIndices = resolveValidCorrectIndices(
       type,
       dto.options.length,
       dto.correctOptionIndex,
@@ -155,36 +113,38 @@ export class QuestionsService {
     );
     const correctIndexSet = new Set(correctIndices);
 
-    const existing = await this.questionsRepository.existsByPosition(
-      examId,
-      dto.position,
-    );
-
+    const existing = await this.existsByPosition(examId, dto.position);
     if (existing) {
       throw new BadRequestException(
         'A question with this position already exists',
       );
     }
 
-    const created = await this.questionsRepository.create(examId, {
-      exam: {
-        connect: {
-          id: examId,
-        },
-      },
-
-      type,
-      content: dto.content,
-      position: dto.position,
-
-      options: {
-        create: dto.options.map((content, position) => ({
-          content,
-          position,
-          isCorrect: correctIndexSet.has(position),
-        })),
-      },
-    });
+    const created = await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await lockExamStatus(tx, examId, ExamStatus.DRAFT);
+        return tx.question.create({
+          data: {
+            exam: { connect: { id: examId } },
+            type,
+            content: dto.content,
+            position: dto.position,
+            options: {
+              create: dto.options.map((content, position) => ({
+                content,
+                position,
+                isCorrect: correctIndexSet.has(position),
+              })),
+            },
+          },
+          include: {
+            options: {
+              orderBy: { position: 'asc' },
+            },
+          },
+        });
+      }),
+    );
     await this.examCache?.invalidate?.(examId);
     return created;
   }
@@ -198,8 +158,7 @@ export class QuestionsService {
   ) {
     await this.assertAccessibleExam(examId, managerId, role, true);
 
-    const question = await this.questionsRepository.findById(id);
-
+    const question = await this.findQuestionById(id);
     if (!question || question.examId !== examId) {
       throw new NotFoundException('Question not found');
     }
@@ -220,7 +179,7 @@ export class QuestionsService {
     const finalOptions =
       dto.options ?? question.options.map((option) => option.content);
 
-    const finalCorrectIndices = this.resolveCorrectIndices(
+    const finalCorrectIndices = resolveValidCorrectIndices(
       finalType,
       finalOptions.length,
       dto.correctOptionIndex,
@@ -230,29 +189,16 @@ export class QuestionsService {
     const correctIndexSet = new Set(finalCorrectIndices);
 
     if (dto.position !== undefined && dto.position !== question.position) {
-      const conflict = await this.questionsRepository.existsByPosition(
-        examId,
-        dto.position,
-      );
-
+      const conflict = await this.existsByPosition(examId, dto.position);
       if (conflict) {
         throw new BadRequestException('Position already taken');
       }
     }
 
     const data: Prisma.QuestionUpdateInput = {};
-
-    if (dto.type !== undefined) {
-      data.type = dto.type;
-    }
-
-    if (dto.content !== undefined) {
-      data.content = dto.content;
-    }
-
-    if (dto.position !== undefined) {
-      data.position = dto.position;
-    }
+    if (dto.type !== undefined) data.type = dto.type;
+    if (dto.content !== undefined) data.content = dto.content;
+    if (dto.position !== undefined) data.position = dto.position;
 
     if (
       dto.options !== undefined ||
@@ -261,7 +207,6 @@ export class QuestionsService {
     ) {
       data.options = {
         deleteMany: {},
-
         create: finalOptions.map((content, position) => ({
           content,
           position,
@@ -270,7 +215,30 @@ export class QuestionsService {
       };
     }
 
-    const updated = await this.questionsRepository.update(examId, id, data);
+    const updated = await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await lockExamStatus(tx, examId, ExamStatus.DRAFT);
+        const current = await tx.question.findFirst({ where: { id, examId } });
+        if (!current) throw new NotFoundException('Question not found');
+        if (
+          data.options &&
+          (await tx.attemptAnswer.count({ where: { questionId: id } }))
+        ) {
+          throw new ConflictException(
+            'Options referenced by answers cannot be replaced',
+          );
+        }
+        return tx.question.update({
+          where: { id },
+          data,
+          include: {
+            options: {
+              orderBy: { position: 'asc' },
+            },
+          },
+        });
+      }),
+    );
     await this.examCache?.invalidate?.(examId);
     return updated;
   }
@@ -283,13 +251,25 @@ export class QuestionsService {
   ) {
     await this.assertAccessibleExam(examId, managerId, role, true);
 
-    const question = await this.questionsRepository.findById(id);
-
+    const question = await this.findQuestionById(id);
     if (!question || question.examId !== examId) {
       throw new NotFoundException('Question not found');
     }
 
-    await this.questionsRepository.delete(examId, id);
+    await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await lockExamStatus(tx, examId, ExamStatus.DRAFT);
+        const current = await tx.question.findFirst({ where: { id, examId } });
+        if (!current) throw new NotFoundException('Question not found');
+        if (await tx.attemptAnswer.count({ where: { questionId: id } })) {
+          throw new ConflictException(
+            'Questions referenced by answers cannot be deleted',
+          );
+        }
+        await tx.option.deleteMany({ where: { questionId: id } });
+        return tx.question.delete({ where: { id } });
+      }),
+    );
     await this.examCache?.invalidate?.(examId);
   }
 }

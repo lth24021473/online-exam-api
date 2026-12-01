@@ -3,16 +3,40 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { Role } from '@prisma/client';
-import { UsersService } from './users.service';
-import { UsersRepository } from './users.repository';
-import { UserAuthCacheService } from '../auth/user-auth-cache.service';
+import { PUBLIC_USER_SELECT, UsersService } from './users.service';
+import { PrismaService } from '../database/prisma.service';
+import { AuthSessionService } from '../auth/auth-session.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
-type MockType<T> = { [P in keyof T]?: jest.Mock };
+function pickPublicUser(user: Record<string, unknown>) {
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    role: user.role,
+    avatar: user.avatar,
+    cover: user.cover,
+    workplace: user.workplace,
+    currentResidence: user.currentResidence,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
 
 describe('UsersService', () => {
   let service: UsersService;
-  let repository: MockType<UsersRepository>;
+  let prismaUser: {
+    create: jest.Mock;
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    count: jest.Mock;
+    update: jest.Mock;
+    updateMany: jest.Mock;
+  };
+  let authSession: {
+    updateUserRoleAndBumpVersion: jest.Mock;
+    invalidateCachedUser: jest.Mock;
+  };
 
   const mockUser = {
     id: 'user-123',
@@ -30,21 +54,29 @@ describe('UsersService', () => {
   };
 
   beforeEach(async () => {
-    repository = {
+    prismaUser = {
       create: jest.fn(),
-      findByEmail: jest.fn(),
-      findById: jest.fn(),
-      findAll: jest.fn(),
-      updateRole: jest.fn(),
-      updateProfile: jest.fn(),
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      count: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    };
+    authSession = {
+      updateUserRoleAndBumpVersion: jest.fn().mockResolvedValue(undefined),
+      invalidateCachedUser: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UsersService,
         {
-          provide: UsersRepository,
-          useValue: repository,
+          provide: PrismaService,
+          useValue: { user: prismaUser },
+        },
+        {
+          provide: AuthSessionService,
+          useValue: authSession,
         },
       ],
     }).compile();
@@ -54,7 +86,7 @@ describe('UsersService', () => {
 
   describe('updateProfile', () => {
     it('successfully updates user profile and strips sensitive properties', async () => {
-      repository.findById!.mockResolvedValue(mockUser);
+      prismaUser.findUnique.mockResolvedValue(pickPublicUser(mockUser));
 
       const dto: UpdateProfileDto = {
         fullName: 'Nguyễn Văn B',
@@ -64,17 +96,24 @@ describe('UsersService', () => {
         cover: null,
       };
 
-      const updatedUser = {
+      const updatedUser = pickPublicUser({
         ...mockUser,
         ...dto,
         updatedAt: new Date('2026-02-01T00:00:00Z'),
-      };
-      repository.updateProfile!.mockResolvedValue(updatedUser);
+      });
+      prismaUser.update.mockResolvedValue(updatedUser);
 
       const result = await service.updateProfile(mockUser.id, dto);
 
-      expect(repository.findById).toHaveBeenCalledWith(mockUser.id);
-      expect(repository.updateProfile).toHaveBeenCalledWith(mockUser.id, dto);
+      expect(prismaUser.findUnique).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        select: PUBLIC_USER_SELECT,
+      });
+      expect(prismaUser.update).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        data: dto,
+        select: PUBLIC_USER_SELECT,
+      });
       expect(result).toEqual({
         id: mockUser.id,
         email: mockUser.email,
@@ -89,29 +128,34 @@ describe('UsersService', () => {
       });
       expect(result).not.toHaveProperty('passwordHash');
       expect(result).not.toHaveProperty('authVersion');
+      expect(authSession.invalidateCachedUser).toHaveBeenCalledWith(mockUser.id);
     });
 
     it('persists cover URL and clears avatar when avatar is null', async () => {
-      repository.findById!.mockResolvedValue(mockUser);
+      prismaUser.findUnique.mockResolvedValue(pickPublicUser(mockUser));
 
       const dto: UpdateProfileDto = {
         avatar: null,
         cover: 'https://s3.example.com/covers/user-123.jpg',
       };
 
-      const updatedUser = {
+      const updatedUser = pickPublicUser({
         ...mockUser,
         avatar: null,
         cover: 'https://s3.example.com/covers/user-123.jpg',
         updatedAt: new Date('2026-02-02T00:00:00Z'),
-      };
-      repository.updateProfile!.mockResolvedValue(updatedUser);
+      });
+      prismaUser.update.mockResolvedValue(updatedUser);
 
       const result = await service.updateProfile(mockUser.id, dto);
 
-      expect(repository.updateProfile).toHaveBeenCalledWith(mockUser.id, {
-        avatar: null,
-        cover: 'https://s3.example.com/covers/user-123.jpg',
+      expect(prismaUser.update).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        data: {
+          avatar: null,
+          cover: 'https://s3.example.com/covers/user-123.jpg',
+        },
+        select: PUBLIC_USER_SELECT,
       });
       expect(result.avatar).toBeNull();
       expect(result.cover).toBe('https://s3.example.com/covers/user-123.jpg');
@@ -120,31 +164,35 @@ describe('UsersService', () => {
     });
 
     it('omits undefined properties on partial updates without overwriting existing images', async () => {
-      repository.findById!.mockResolvedValue(mockUser);
+      prismaUser.findUnique.mockResolvedValue(pickPublicUser(mockUser));
 
       const dto = plainToInstance(UpdateProfileDto, {
         fullName: 'Nguyễn Văn C',
       });
 
-      const updatedUser = {
+      const updatedUser = pickPublicUser({
         ...mockUser,
         fullName: 'Nguyễn Văn C',
         updatedAt: new Date('2026-02-03T00:00:00Z'),
-      };
-      repository.updateProfile!.mockResolvedValue(updatedUser);
+      });
+      prismaUser.update.mockResolvedValue(updatedUser);
 
       const result = await service.updateProfile(mockUser.id, dto);
 
-      const passedPayload = repository.updateProfile!.mock.calls[0][1];
+      const passedPayload = prismaUser.update.mock.calls[0][0].data;
       expect(passedPayload).toEqual({ fullName: 'Nguyễn Văn C' });
-      expect(Object.prototype.hasOwnProperty.call(passedPayload, 'avatar')).toBe(false);
-      expect(Object.prototype.hasOwnProperty.call(passedPayload, 'cover')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(passedPayload, 'avatar')).toBe(
+        false,
+      );
+      expect(Object.prototype.hasOwnProperty.call(passedPayload, 'cover')).toBe(
+        false,
+      );
       expect(result.avatar).toBe(mockUser.avatar);
       expect(result.cover).toBe(mockUser.cover);
     });
 
     it('throws NotFoundException when updating non-existent user', async () => {
-      repository.findById!.mockResolvedValue(null);
+      prismaUser.findUnique.mockResolvedValue(null);
 
       const dto: UpdateProfileDto = {
         fullName: 'Nguyễn Văn B',
@@ -153,16 +201,20 @@ describe('UsersService', () => {
       await expect(service.updateProfile('non-existent-id', dto)).rejects.toThrow(
         NotFoundException,
       );
-      expect(repository.updateProfile).not.toHaveBeenCalled();
+      expect(prismaUser.update).not.toHaveBeenCalled();
     });
   });
 
   describe('getPublicUserById', () => {
-    it('returns public user object without passwordHash and authVersion', async () => {
-      repository.findById!.mockResolvedValue(mockUser);
+    it('queries with PUBLIC_USER_SELECT without passwordHash and authVersion', async () => {
+      prismaUser.findUnique.mockResolvedValue(pickPublicUser(mockUser));
 
       const result = await service.getPublicUserById(mockUser.id);
 
+      expect(prismaUser.findUnique).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        select: PUBLIC_USER_SELECT,
+      });
       expect(result).toBeDefined();
       expect(result?.id).toBe(mockUser.id);
       expect(result?.email).toBe(mockUser.email);
@@ -171,7 +223,7 @@ describe('UsersService', () => {
     });
 
     it('returns null when user not found', async () => {
-      repository.findById!.mockResolvedValue(null);
+      prismaUser.findUnique.mockResolvedValue(null);
 
       const result = await service.getPublicUserById('unknown-id');
       expect(result).toBeNull();
@@ -179,34 +231,92 @@ describe('UsersService', () => {
   });
 
   describe('findAllPublicUsers', () => {
-    it('delegates pagination and search query to repository', async () => {
-      const mockResult = {
-        data: [mockUser],
+    it('queries pagination and search filter using PUBLIC_USER_SELECT', async () => {
+      const publicRow = pickPublicUser(mockUser);
+      prismaUser.count.mockResolvedValue(1);
+      prismaUser.findMany.mockResolvedValue([publicRow]);
+
+      const result = await service.findAllPublicUsers({
+        page: 2,
+        limit: 10,
+        search: ' test@example.com ',
+      });
+
+      const expectedWhere = {
+        OR: [
+          { email: { contains: 'test@example.com', mode: 'insensitive' } },
+          { fullName: { contains: 'test@example.com', mode: 'insensitive' } },
+        ],
+      };
+      expect(prismaUser.count).toHaveBeenCalledWith({ where: expectedWhere });
+      expect(prismaUser.findMany).toHaveBeenCalledWith({
+        where: expectedWhere,
+        skip: 10,
+        take: 10,
+        orderBy: { createdAt: 'desc' },
+        select: PUBLIC_USER_SELECT,
+      });
+      expect(result).toEqual({
+        data: [publicRow],
         meta: {
           total: 1,
           page: 2,
           limit: 10,
           totalPages: 1,
         },
-      };
-      repository.findAll!.mockResolvedValue(mockResult as any);
-
-      const result = await service.findAllPublicUsers({
-        page: 2,
-        limit: 10,
-        search: 'test@example.com',
       });
-
-      expect(repository.findAll).toHaveBeenCalledWith(2, 10, 'test@example.com');
-      expect(result).toEqual(mockResult);
     });
 
-    it('uses undefined parameters when query is omitted', async () => {
-      repository.findAll!.mockResolvedValue({ data: [], meta: { total: 0, page: 1, limit: 20, totalPages: 0 } } as any);
+    it('uses default page=1, limit=20 when query is omitted', async () => {
+      prismaUser.count.mockResolvedValue(0);
+      prismaUser.findMany.mockResolvedValue([]);
 
-      await service.findAllPublicUsers();
+      const result = await service.findAllPublicUsers();
 
-      expect(repository.findAll).toHaveBeenCalledWith(undefined, undefined, undefined);
+      expect(prismaUser.findMany).toHaveBeenCalledWith({
+        where: {},
+        skip: 0,
+        take: 20,
+        orderBy: { createdAt: 'desc' },
+        select: PUBLIC_USER_SELECT,
+      });
+      expect(result).toEqual({
+        data: [],
+        meta: { total: 0, page: 1, limit: 20, totalPages: 0 },
+      });
+    });
+  });
+
+  describe('updateRole', () => {
+    it('delegates role change and authVersion bump to AuthSessionService and returns public user', async () => {
+      const updatedPublic = pickPublicUser({ ...mockUser, role: Role.ADMIN });
+      prismaUser.findUnique.mockResolvedValue(updatedPublic);
+
+      const result = await service.updateRole('user-123', Role.ADMIN);
+
+      expect(authSession.updateUserRoleAndBumpVersion).toHaveBeenCalledWith(
+        'user-123',
+        Role.ADMIN,
+      );
+      expect(prismaUser.findUnique).toHaveBeenCalledWith({
+        where: { id: 'user-123' },
+        select: PUBLIC_USER_SELECT,
+      });
+      expect(result).toEqual(updatedPublic);
+      expect(result).not.toHaveProperty('passwordHash');
+      expect(result).not.toHaveProperty('authVersion');
+    });
+
+    it('throws NotFoundException when target user does not exist', async () => {
+      prismaUser.findUnique.mockResolvedValue(null);
+
+      await expect(service.updateRole('missing-id', Role.ADMIN)).rejects.toThrow(
+        new NotFoundException('User not found'),
+      );
+      expect(authSession.updateUserRoleAndBumpVersion).toHaveBeenCalledWith(
+        'missing-id',
+        Role.ADMIN,
+      );
     });
   });
 
@@ -300,46 +410,47 @@ describe('UsersService', () => {
   });
 });
 
-
 describe('UsersService auth cache invalidation (TV1-03)', () => {
-  const cache = {
-    invalidate: jest.fn().mockResolvedValue(undefined),
+  const authSession = {
+    invalidateCachedUser: jest.fn().mockResolvedValue(undefined),
+    updateUserRoleAndBumpVersion: jest.fn().mockResolvedValue(undefined),
   };
-  const repo = {
-    updateRole: jest.fn(),
-    findById: jest.fn(),
-    updateProfile: jest.fn(),
+  const prismaUser = {
+    findUnique: jest.fn(),
+    update: jest.fn(),
   };
   let service: UsersService;
 
   beforeEach(() => {
     jest.clearAllMocks();
     service = new UsersService(
-      repo as unknown as UsersRepository,
-      cache as unknown as UserAuthCacheService,
+      { user: prismaUser } as unknown as PrismaService,
+      authSession as unknown as AuthSessionService,
     );
   });
 
-  it('invalidates user:auth cache immediately after a role change', async () => {
-    repo.updateRole.mockResolvedValue({ id: 'user-1', role: Role.ADMIN });
+  it('delegates role change and authVersion bump to AuthSessionService', async () => {
+    prismaUser.findUnique.mockResolvedValue({ id: 'user-1', role: Role.ADMIN });
 
     await service.updateRole('user-1', Role.ADMIN);
 
-    expect(cache.invalidate).toHaveBeenCalledTimes(1);
-    expect(cache.invalidate).toHaveBeenCalledWith('user-1');
+    expect(authSession.updateUserRoleAndBumpVersion).toHaveBeenCalledTimes(1);
+    expect(authSession.updateUserRoleAndBumpVersion).toHaveBeenCalledWith(
+      'user-1',
+      Role.ADMIN,
+    );
   });
 
   it('invalidates user:auth cache after a profile update so GET /me is never stale', async () => {
-    repo.findById.mockResolvedValue({ id: 'user-1' });
-    repo.updateProfile.mockResolvedValue({
+    prismaUser.findUnique.mockResolvedValue({ id: 'user-1' });
+    prismaUser.update.mockResolvedValue({
       id: 'user-1',
       email: 'a@example.com',
       fullName: 'Updated Name',
-      authVersion: 0,
     });
 
     await service.updateProfile('user-1', { fullName: 'Updated Name' });
 
-    expect(cache.invalidate).toHaveBeenCalledWith('user-1');
+    expect(authSession.invalidateCachedUser).toHaveBeenCalledWith('user-1');
   });
 });

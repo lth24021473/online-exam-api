@@ -5,7 +5,7 @@ import { AttemptStatus, ExamStatus, Role, ViolationType } from '@prisma/client';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/database/prisma.service';
-import { AttemptSchedulerService } from '../src/attempts/attempt-scheduler.service';
+import { AttemptExpiryService } from '../src/attempts/attempt-expiry.service';
 import { AttemptsRepository } from '../src/attempts/attempts.repository';
 
 // Opt in with a dedicated disposable database, never the application's DATABASE_URL.
@@ -312,7 +312,7 @@ describeMongo('Attempts with real MongoDB', () => {
         totalQuestions: 2,
       },
     });
-    await app.get(AttemptSchedulerService).handleExpiredAttempts();
+    await app.get(AttemptExpiryService).rescueExpiredAttempts();
     for (const [index, fixture] of expired.entries()) {
       const stored = await prisma.attempt.findUniqueOrThrow({
         where: { id: fixture.id },

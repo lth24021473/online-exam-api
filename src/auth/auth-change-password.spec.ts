@@ -1,30 +1,38 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
 import { Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { AuthService } from './auth.service';
-import { TokenRevocationService } from './token-revocation.service';
-import { UserAuthCacheService } from './user-auth-cache.service';
-import { UsersService } from '../users/users.service';
 import { PrismaService } from '../database/prisma.service';
 import { MailService } from '../mail/mail.service';
+import { UsersService } from '../users/users.service';
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  AuthSessionService,
+} from './auth-session.service';
+import { AuthService } from './auth.service';
 import { ChangePasswordDto } from './dto/change-password.dto';
 
 describe('AuthService - changePassword', () => {
   let authService: AuthService;
+  let jwtService: JwtService;
+  let authSession: AuthSessionService;
 
   const rawOldPassword = 'OldPassword123';
   let hashedOldPassword: string;
 
   const mockUser = {
-    id: 'user-change-pass-1',
+    id: '507f1f77bcf86cd799439011',
     email: 'student@example.com',
     passwordHash: '',
     fullName: 'Test Student',
     role: Role.STUDENT,
+    avatar: null,
+    cover: null,
+    workplace: null,
+    currentResidence: null,
     authVersion: 1,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -36,15 +44,10 @@ describe('AuthService - changePassword', () => {
       updateMany: jest.fn(),
       update: jest.fn(),
     },
-    passwordResetToken: {
+    revokedToken: {
       findUnique: jest.fn(),
-      delete: jest.fn(),
-      deleteMany: jest.fn(),
+      upsert: jest.fn(),
     },
-  };
-
-  const mockJwtService = {
-    signAsync: jest.fn(),
   };
 
   const mockUsersService = {
@@ -52,19 +55,8 @@ describe('AuthService - changePassword', () => {
     create: jest.fn(),
   };
 
-  const mockRevocations = {
-    revoke: jest.fn(),
-    isRevoked: jest.fn(),
-  };
-
   const mockMailService = {
     sendPasswordResetEmail: jest.fn(),
-  };
-
-  const mockAuthCache = {
-    get: jest.fn(),
-    set: jest.fn(),
-    invalidate: jest.fn(),
   };
 
   beforeAll(async () => {
@@ -76,93 +68,78 @@ describe('AuthService - changePassword', () => {
     jest.clearAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
+      imports: [
+        JwtModule.register({
+          secret: 'change-pass-test-secret',
+          signOptions: { expiresIn: 86400 },
+        }),
+      ],
       providers: [
         AuthService,
+        AuthSessionService,
         { provide: UsersService, useValue: mockUsersService },
-        { provide: JwtService, useValue: mockJwtService },
-        { provide: TokenRevocationService, useValue: mockRevocations },
         { provide: PrismaService, useValue: mockPrisma },
         { provide: MailService, useValue: mockMailService },
-        { provide: UserAuthCacheService, useValue: mockAuthCache },
       ],
     }).compile();
 
     authService = module.get<AuthService>(AuthService);
+    jwtService = module.get<JwtService>(JwtService);
+    authSession = module.get<AuthSessionService>(AuthSessionService);
   });
 
-  it('successfully changes password when current password matches', async () => {
+  it('invalidates prior sessions and issues a properly typed 15m accessToken', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(mockUser);
     mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
-    const updatedUser = {
+    mockPrisma.user.update.mockResolvedValue({
       ...mockUser,
       passwordHash: '$2b$12$newHashedPasswordMock',
       authVersion: 2,
-    };
-    mockPrisma.user.update.mockResolvedValue(updatedUser);
-    mockJwtService.signAsync.mockResolvedValue('mock-new-access-token');
+    });
+    const invalidateSpy = jest.spyOn(authSession, 'invalidateUserSessions');
 
-    const dto: ChangePasswordDto = {
+    const result = await authService.changePassword(mockUser.id, {
       currentPassword: rawOldPassword,
       newPassword: 'BrandNewSecret999',
-    };
+    });
 
-    const result = await authService.changePassword(mockUser.id, dto);
+    expect(invalidateSpy).toHaveBeenCalledWith(mockUser.id, {
+      passwordHash: expect.any(String),
+    });
+    expect(result.message).toBe('Password changed successfully');
 
-    expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({
-      where: { id: mockUser.id },
+    const claims = await jwtService.verifyAsync(result.accessToken);
+    expect(claims).toMatchObject({
+      sub: mockUser.id,
+      email: mockUser.email,
+      role: mockUser.role,
+      authVersion: 2,
+      tokenType: 'access',
     });
-    expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: mockUser.id,
-        OR: [{ authVersion: { isSet: false } }, { authVersion: null }],
-      },
-      data: { authVersion: 0 },
-    });
-    expect(mockPrisma.user.update).toHaveBeenCalledWith({
-      where: { id: mockUser.id },
-      data: {
-        passwordHash: expect.any(String),
-        authVersion: { increment: 1 },
-      },
-    });
-    expect(mockJwtService.signAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sub: mockUser.id,
-        email: mockUser.email,
-        role: mockUser.role,
-        authVersion: 2,
-      }),
-    );
-    expect(result).toEqual({
-      message: 'Password changed successfully',
-      accessToken: 'mock-new-access-token',
-    });
-    expect(mockAuthCache.invalidate).toHaveBeenCalledWith(mockUser.id);
+    expect(claims.exp - claims.iat).toBe(ACCESS_TOKEN_TTL_SECONDS);
   });
 
   it('rejects when current password does not match', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(mockUser);
 
-    const dto: ChangePasswordDto = {
-      currentPassword: 'WrongPassword456',
-      newPassword: 'BrandNewSecret999',
-    };
-
-    await expect(authService.changePassword(mockUser.id, dto)).rejects.toThrow(
-      new BadRequestException('Current password is incorrect'),
-    );
+    await expect(
+      authService.changePassword(mockUser.id, {
+        currentPassword: 'WrongPassword456',
+        newPassword: 'BrandNewSecret999',
+      }),
+    ).rejects.toThrow(new BadRequestException('Current password is incorrect'));
     expect(mockPrisma.user.update).not.toHaveBeenCalled();
   });
 
   it('rejects when new password is the same as current password', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(mockUser);
 
-    const dto: ChangePasswordDto = {
-      currentPassword: rawOldPassword,
-      newPassword: rawOldPassword,
-    };
-
-    await expect(authService.changePassword(mockUser.id, dto)).rejects.toThrow(
+    await expect(
+      authService.changePassword(mockUser.id, {
+        currentPassword: rawOldPassword,
+        newPassword: rawOldPassword,
+      }),
+    ).rejects.toThrow(
       new BadRequestException(
         'New password must be different from current password',
       ),
@@ -173,13 +150,11 @@ describe('AuthService - changePassword', () => {
   it('throws NotFoundException when user account does not exist', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(null);
 
-    const dto: ChangePasswordDto = {
-      currentPassword: rawOldPassword,
-      newPassword: 'BrandNewSecret999',
-    };
-
     await expect(
-      authService.changePassword('non-existent-user-id', dto),
+      authService.changePassword('non-existent-user-id', {
+        currentPassword: rawOldPassword,
+        newPassword: 'BrandNewSecret999',
+      }),
     ).rejects.toThrow(new NotFoundException('Account no longer exists'));
     expect(mockPrisma.user.update).not.toHaveBeenCalled();
   });
@@ -225,4 +200,3 @@ describe('AuthService - changePassword', () => {
     });
   });
 });
-

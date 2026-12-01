@@ -19,7 +19,7 @@ import { Roles } from '../src/auth/roles.decorator';
 import { RolesGuard } from '../src/auth/roles.guard';
 import { PrismaService } from '../src/database/prisma.service';
 import { PrismaModule } from '../src/database/prisma.module';
-import { UsersRepository } from '../src/users/users.repository';
+import { UsersService } from '../src/users/users.service';
 
 const ADMIN_ID = '111111111111111111111111';
 const TARGET_ID = '222222222222222222222222';
@@ -463,7 +463,7 @@ describe('Admin user permissions and account sessions (HTTP)', () => {
       .auth(adminToken, { type: 'bearer' })
       .expect(404);
     await expect(
-      app.get(UsersRepository).updateRole(MISSING_ID, Role.ADMIN),
+      app.get(UsersService).updateRole(MISSING_ID, Role.ADMIN),
     ).rejects.toMatchObject({ status: 404 });
   });
 

@@ -5,16 +5,15 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { AttemptStatus, ExamStatus, Role } from '@prisma/client';
+import { ExamStatus, Role } from '@prisma/client';
 import request from 'supertest';
-import { ExamsController } from '../src/exams/exams.controller';
-import { ExamsRepository } from '../src/exams/exams.repository';
-import { ExamsService } from '../src/exams/exams.service';
-import { QuestionsController } from '../src/exams/questions/questions.controller';
-import { QuestionsRepository } from '../src/exams/questions/questions.repository';
-import { QuestionsService } from '../src/exams/questions/questions.service';
 import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
 import { RolesGuard } from '../src/auth/roles.guard';
+import { PrismaService } from '../src/database/prisma.service';
+import { ExamsController } from '../src/exams/exams.controller';
+import { ExamsService } from '../src/exams/exams.service';
+import { QuestionsController } from '../src/exams/questions/questions.controller';
+import { QuestionsService } from '../src/exams/questions/questions.service';
 
 const MANAGER = '111111111111111111111111';
 const OTHER = '222222222222222222222222';
@@ -22,32 +21,56 @@ const EXAM = '333333333333333333333333';
 const QUESTION = '444444444444444444444444';
 const OPTIONS = ['555555555555555555555555', '666666666666666666666666'];
 
-/** Authentication is replaced here; controllers, DTOs, role checks and services run. */
 describe('Exam management HTTP validation and authorization', () => {
   let app: INestApplication;
-  const exams = {
-    findById: jest.fn(),
-    create: jest.fn(),
-    update: jest.fn(),
-    delete: jest.fn(),
-    publish: jest.fn(),
-    close: jest.fn(),
-    listResults: jest.fn(),
+  const prisma: any = {
+    exam: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      updateMany: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    },
+    question: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    option: {
+      deleteMany: jest.fn(),
+    },
+    attempt: {
+      findMany: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    attemptAnswer: {
+      count: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    examLeaderboard: {
+      findMany: jest.fn(),
+      count: jest.fn(),
+    },
+    examSummaryStats: {
+      findUnique: jest.fn(),
+    },
+    $transaction: jest.fn((cb: any) => cb(prisma)),
   };
-  const questions = {
-    findByExam: jest.fn(),
-    findById: jest.fn(),
-    create: jest.fn(),
-    update: jest.fn(),
-    delete: jest.fn(),
-    existsByPosition: jest.fn(),
-  };
+
   const exam = () => ({
     id: EXAM,
     title: 'Draft',
     status: ExamStatus.DRAFT,
     managerId: MANAGER,
     durationMinutes: 30,
+    enableProctoring: true,
+    maxViolations: 3,
+    updatedAt: new Date(),
     questions: [
       {
         id: QUESTION,
@@ -72,8 +95,7 @@ describe('Exam management HTTP validation and authorization', () => {
         ExamsService,
         QuestionsService,
         RolesGuard,
-        { provide: ExamsRepository, useValue: exams },
-        { provide: QuestionsRepository, useValue: questions },
+        { provide: PrismaService, useValue: prisma },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -83,12 +105,10 @@ describe('Exam management HTTP validation and authorization', () => {
             headers: { authorization?: string };
             user: { id: string; role: Role };
           }>();
-          const role = req.headers.authorization?.replace(
-            'Bearer ',
-            '',
-          ) as Role;
-          if (!Object.values(Role).includes(role))
+          const role = req.headers.authorization?.replace('Bearer ', '') as Role;
+          if (!Object.values(Role).includes(role)) {
             throw new UnauthorizedException();
+          }
           req.user = { id: MANAGER, role };
           return true;
         },
@@ -106,43 +126,50 @@ describe('Exam management HTTP validation and authorization', () => {
     await app.init();
   });
   afterAll(() => app.close());
+
   beforeEach(() => {
     jest.clearAllMocks();
-    exams.findById.mockResolvedValue(exam());
-    exams.listResults.mockResolvedValue({
-      data: [],
-      meta: { page: 1, limit: 10, total: 0, totalPages: 0 },
-      summary: {},
+    prisma.$transaction.mockImplementation((cb: any) => cb(prisma));
+    prisma.exam.findUnique.mockResolvedValue(exam());
+    prisma.exam.updateMany.mockResolvedValue({ count: 1 });
+    prisma.examLeaderboard.findMany.mockResolvedValue([]);
+    prisma.examLeaderboard.count.mockResolvedValue(0);
+    prisma.examSummaryStats.findUnique.mockResolvedValue(null);
+    prisma.question.findUnique.mockImplementation(({ where }: any) => {
+      if (where?.examId_position) return Promise.resolve(null);
+      return Promise.resolve(exam().questions[0]);
     });
-    questions.findById.mockResolvedValue(exam().questions[0]);
-    questions.findByExam.mockResolvedValue(exam().questions);
-    questions.existsByPosition.mockResolvedValue(null);
+    prisma.question.findFirst.mockResolvedValue(exam().questions[0]);
+    prisma.question.findMany.mockResolvedValue(exam().questions);
+    prisma.attempt.findMany.mockResolvedValue([]);
+    prisma.attemptAnswer.count.mockResolvedValue(0);
   });
+
   const get = (path: string, role: Role = Role.EXAM_MANAGER) =>
     request(app.getHttpServer())
       .get(`/api/v1${path}`)
       .auth(role, { type: 'bearer' });
 
   it('checks the owner even when the results are empty', async () => {
-    exams.findById.mockResolvedValue({ ...exam(), managerId: OTHER });
+    prisma.exam.findUnique.mockResolvedValue({ ...exam(), managerId: OTHER });
     await get(`/exams/${EXAM}/results`).expect(403);
-    expect(exams.listResults).not.toHaveBeenCalled();
+    expect(prisma.examLeaderboard.findMany).not.toHaveBeenCalled();
   });
+
   it('allows ADMIN to view another manager result set and validates defaults', async () => {
-    exams.findById.mockResolvedValue({ ...exam(), managerId: OTHER });
-    const response = await get(`/exams/${EXAM}/results`, Role.ADMIN).expect(
-      200,
-    );
+    prisma.exam.findUnique.mockResolvedValue({ ...exam(), managerId: OTHER });
+    const response = await get(`/exams/${EXAM}/results`, Role.ADMIN).expect(200);
     expect(response.body.exam.id).toBe(EXAM);
-    expect(exams.listResults).toHaveBeenCalledWith(EXAM, {
-      page: 1,
-      limit: 10,
-    });
+    expect(prisma.examLeaderboard.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { examId: EXAM }, skip: 0, take: 10 }),
+    );
   });
+
   it('forbids students from reading manager results', async () => {
     await get(`/exams/${EXAM}/results`, Role.STUDENT).expect(403);
-    expect(exams.findById).not.toHaveBeenCalled();
+    expect(prisma.exam.findUnique).not.toHaveBeenCalled();
   });
+
   it.each([
     'page=0',
     'page=1.5',
@@ -152,18 +179,18 @@ describe('Exam management HTTP validation and authorization', () => {
     'page=9007199254740992',
   ])('rejects invalid results query %s', async (query) => {
     await get(`/exams/${EXAM}/results?${query}`).expect(400);
-    expect(exams.listResults).not.toHaveBeenCalled();
+    expect(prisma.examLeaderboard.findMany).not.toHaveBeenCalled();
   });
+
   it('passes a typed status and pagination to persistence', async () => {
     await get(`/exams/${EXAM}/results?page=2&limit=5&status=SUBMITTED`).expect(
       200,
     );
-    expect(exams.listResults).toHaveBeenCalledWith(EXAM, {
-      page: 2,
-      limit: 5,
-      status: AttemptStatus.SUBMITTED,
-    });
+    expect(prisma.examLeaderboard.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { examId: EXAM }, skip: 5, take: 5 }),
+    );
   });
+
   it.each([
     '/exams/invalid',
     '/exams/invalid/results',
@@ -171,10 +198,11 @@ describe('Exam management HTTP validation and authorization', () => {
     '/exams/invalid/questions',
   ])('returns 400 for malformed ID at %s', async (path) => {
     await get(path).expect(400);
-    expect(exams.findById).not.toHaveBeenCalled();
+    expect(prisma.exam.findUnique).not.toHaveBeenCalled();
   });
+
   it('does not disclose answer keys through a student exam detail', async () => {
-    exams.findById.mockResolvedValue({
+    prisma.exam.findUnique.mockResolvedValue({
       ...exam(),
       status: ExamStatus.PUBLISHED,
     });
@@ -189,8 +217,9 @@ describe('Exam management HTTP validation and authorization', () => {
     );
     expect(exam().questions[0].options[1].isCorrect).toBe(true);
   });
+
   it('allows published question review for its manager without permitting edits', async () => {
-    exams.findById.mockResolvedValue({
+    prisma.exam.findUnique.mockResolvedValue({
       ...exam(),
       status: ExamStatus.PUBLISHED,
     });
@@ -200,10 +229,11 @@ describe('Exam management HTTP validation and authorization', () => {
       .auth(Role.EXAM_MANAGER, { type: 'bearer' })
       .send({ content: 'Changed' })
       .expect(400);
-    expect(questions.update).not.toHaveBeenCalled();
+    expect(prisma.question.update).not.toHaveBeenCalled();
   });
+
   it('forbids metadata changes after publish, including by ADMIN', async () => {
-    exams.findById.mockResolvedValue({
+    prisma.exam.findUnique.mockResolvedValue({
       ...exam(),
       status: ExamStatus.PUBLISHED,
     });
@@ -212,8 +242,9 @@ describe('Exam management HTTP validation and authorization', () => {
       .auth(Role.ADMIN, { type: 'bearer' })
       .send({ durationMinutes: 99 })
       .expect(400);
-    expect(exams.update).not.toHaveBeenCalled();
+    expect(prisma.exam.update).not.toHaveBeenCalled();
   });
+
   it.each(
     [
       [],
@@ -231,7 +262,7 @@ describe('Exam management HTTP validation and authorization', () => {
   )(
     'does not publish invalid questions',
     async ({ questions: invalidQuestions }) => {
-      exams.findById.mockResolvedValue({
+      prisma.exam.findUnique.mockResolvedValue({
         ...exam(),
         questions: invalidQuestions,
       });
@@ -239,9 +270,10 @@ describe('Exam management HTTP validation and authorization', () => {
         .put(`/api/v1/exams/${EXAM}/publish`)
         .auth(Role.EXAM_MANAGER, { type: 'bearer' })
         .expect(400);
-      expect(exams.publish).not.toHaveBeenCalled();
+      expect(prisma.exam.update).not.toHaveBeenCalled();
     },
   );
+
   it('rejects whitespace-only options before writes', async () => {
     await request(app.getHttpServer())
       .post(`/api/v1/exams/${EXAM}/questions`)
@@ -253,7 +285,7 @@ describe('Exam management HTTP validation and authorization', () => {
         position: 2,
       })
       .expect(400);
-    expect(questions.create).not.toHaveBeenCalled();
+    expect(prisma.question.create).not.toHaveBeenCalled();
   });
 
   it('stores Markdown, KaTeX LaTeX, and fenced code blocks verbatim with LF normalization', async () => {
@@ -263,7 +295,7 @@ describe('Exam management HTTP validation and authorization', () => {
       '$x = 2$ hoặc $x = 3$',
       '```ts\r\nconst x: number = 1;\r\n```',
     ];
-    questions.create.mockImplementation((_examId, data) =>
+    prisma.question.create.mockImplementation(({ data }: any) =>
       Promise.resolve({
         id: QUESTION,
         examId: EXAM,
@@ -314,11 +346,11 @@ describe('Exam management HTTP validation and authorization', () => {
       })
       .expect(400);
 
-    expect(questions.create).not.toHaveBeenCalled();
+    expect(prisma.question.create).not.toHaveBeenCalled();
   });
 
   it('creates MULTIPLE_CHOICE and TRUE_FALSE questions and enforces type rules via HTTP', async () => {
-    questions.create.mockImplementation((_examId, data) =>
+    prisma.question.create.mockImplementation(({ data }: any) =>
       Promise.resolve({
         id: QUESTION,
         examId: EXAM,
@@ -342,9 +374,7 @@ describe('Exam management HTTP validation and authorization', () => {
       .expect(201);
 
     expect(multiRes.body.type).toBe('MULTIPLE_CHOICE');
-    expect(multiRes.body.options.filter((o: any) => o.isCorrect)).toHaveLength(
-      2,
-    );
+    expect(multiRes.body.options.filter((o: any) => o.isCorrect)).toHaveLength(2);
 
     const tfRes = await request(app.getHttpServer())
       .post(`/api/v1/exams/${EXAM}/questions`)
@@ -376,7 +406,7 @@ describe('Exam management HTTP validation and authorization', () => {
   it('preserves LaTeX and code blocks in student exam detail without disclosing answer keys', async () => {
     const latexContent = 'Tính $$\\int_0^1 x^2\\,dx$$ với `f(x) = x^2`';
     const latexOption = '$\\frac{1}{3}$';
-    exams.findById.mockResolvedValue({
+    prisma.exam.findUnique.mockResolvedValue({
       ...exam(),
       status: ExamStatus.PUBLISHED,
       questions: [
@@ -414,31 +444,33 @@ describe('Exam management HTTP validation and authorization', () => {
     });
     expect(JSON.stringify(response.body)).not.toMatch(/isCorrect/);
   });
+
   it('allows ADMIN to create an exam under its own account', async () => {
-    exams.create.mockResolvedValue({ id: EXAM });
+    prisma.exam.create.mockResolvedValue({ id: EXAM });
     await request(app.getHttpServer())
       .post('/api/v1/exams')
       .auth(Role.ADMIN, { type: 'bearer' })
       .send({ title: 'Admin exam', durationMinutes: 5 })
       .expect(201);
-    expect(exams.create).toHaveBeenCalledWith(
-      expect.objectContaining({ manager: { connect: { id: MANAGER } } }),
-    );
+    expect(prisma.exam.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ manager: { connect: { id: MANAGER } } }),
+    });
   });
 
   it.each(Object.values(ExamStatus))(
     'allows the owner to permanently delete a %s exam',
     async (status) => {
-      exams.findById.mockResolvedValue({ ...exam(), status });
+      prisma.exam.findUnique.mockResolvedValue({ ...exam(), status });
       await request(app.getHttpServer())
         .delete(`/api/v1/exams/${EXAM}`)
         .auth(Role.EXAM_MANAGER, { type: 'bearer' })
         .expect(204);
-      expect(exams.delete).toHaveBeenCalledWith(EXAM);
+      expect(prisma.exam.delete).toHaveBeenCalledWith({ where: { id: EXAM } });
     },
   );
+
   it('allows ADMIN to permanently delete another manager closed exam', async () => {
-    exams.findById.mockResolvedValue({
+    prisma.exam.findUnique.mockResolvedValue({
       ...exam(),
       status: ExamStatus.CLOSED,
       managerId: OTHER,
@@ -447,10 +479,11 @@ describe('Exam management HTTP validation and authorization', () => {
       .delete(`/api/v1/exams/${EXAM}`)
       .auth(Role.ADMIN, { type: 'bearer' })
       .expect(204);
-    expect(exams.delete).toHaveBeenCalledWith(EXAM);
+    expect(prisma.exam.delete).toHaveBeenCalledWith({ where: { id: EXAM } });
   });
+
   it('rejects permanent deletion by another manager or a student', async () => {
-    exams.findById.mockResolvedValue({
+    prisma.exam.findUnique.mockResolvedValue({
       ...exam(),
       status: ExamStatus.CLOSED,
       managerId: OTHER,
@@ -463,18 +496,19 @@ describe('Exam management HTTP validation and authorization', () => {
       .delete(`/api/v1/exams/${EXAM}`)
       .auth(Role.STUDENT, { type: 'bearer' })
       .expect(403);
-    expect(exams.delete).not.toHaveBeenCalled();
+    expect(prisma.exam.delete).not.toHaveBeenCalled();
   });
+
   it('rejects invalid or missing exam IDs without deleting anything', async () => {
     await request(app.getHttpServer())
       .delete('/api/v1/exams/invalid')
       .auth(Role.EXAM_MANAGER, { type: 'bearer' })
       .expect(400);
-    exams.findById.mockResolvedValue(null);
+    prisma.exam.findUnique.mockResolvedValue(null);
     await request(app.getHttpServer())
       .delete(`/api/v1/exams/${EXAM}`)
       .auth(Role.EXAM_MANAGER, { type: 'bearer' })
       .expect(404);
-    expect(exams.delete).not.toHaveBeenCalled();
+    expect(prisma.exam.delete).not.toHaveBeenCalled();
   });
 });

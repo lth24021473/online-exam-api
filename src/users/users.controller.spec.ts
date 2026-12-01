@@ -14,7 +14,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import request from 'supertest';
 import { AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { TokenRevocationService } from '../auth/token-revocation.service';
+import { AuthSessionService } from '../auth/auth-session.service';
 import { PrismaService } from '../database/prisma.service';
 import {
   PresignedUploadUrlResult,
@@ -283,7 +283,7 @@ describe('UsersController HTTP flow (POST /api/v1/users/me/upload-url)', () => {
       controllers: [UsersController],
       providers: [
         JwtAuthGuard,
-        TokenRevocationService,
+        AuthSessionService,
         {
           provide: PrismaService,
           useValue: {
@@ -826,7 +826,7 @@ describe('UsersController HTTP flow (PATCH /api/v1/users/me) & Swagger contract'
       controllers: [UsersController],
       providers: [
         JwtAuthGuard,
-        TokenRevocationService,
+        AuthSessionService,
         {
           provide: PrismaService,
           useValue: {

@@ -6,6 +6,19 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/database/prisma.service';
+import { PUBLIC_USER_SELECT } from '../src/users/users.service';
+
+function applySelect(
+  row: Record<string, unknown>,
+  select?: Record<string, boolean>,
+) {
+  if (!select) return { ...row };
+  const picked: Record<string, unknown> = {};
+  for (const [key, enabled] of Object.entries(select)) {
+    if (enabled && key in row) picked[key] = row[key];
+  }
+  return picked;
+}
 
 const USER_ID = '507f1f77bcf86cd799439011';
 
@@ -61,16 +74,24 @@ describe('Users Profile (e2e)', () => {
 
     mockRevokedToken.findUnique.mockResolvedValue(null);
     mockPrismaUser.findUnique.mockImplementation(
-      async ({ where }: { where: { id: string } }) =>
-        where.id === userRecord.id ? { ...userRecord } : null,
+      async ({
+        where,
+        select,
+      }: {
+        where: { id: string };
+        select?: Record<string, boolean>;
+      }) =>
+        where.id === userRecord.id ? applySelect(userRecord, select) : null,
     );
     mockPrismaUser.update.mockImplementation(
       async ({
         where,
         data,
+        select,
       }: {
         where: { id: string };
         data: Record<string, unknown>;
+        select?: Record<string, boolean>;
       }) => {
         if (where.id !== userRecord.id) return null;
         userRecord = {
@@ -78,7 +99,7 @@ describe('Users Profile (e2e)', () => {
           ...data,
           updatedAt: new Date('2026-02-01T00:00:00.000Z'),
         };
-        return { ...userRecord };
+        return applySelect(userRecord, select);
       },
     );
 
@@ -133,6 +154,7 @@ describe('Users Profile (e2e)', () => {
     expect(mockPrismaUser.update).toHaveBeenCalledWith({
       where: { id: USER_ID },
       data: { avatar: newAvatar, cover: newCover },
+      select: PUBLIC_USER_SELECT,
     });
   });
 
@@ -148,6 +170,7 @@ describe('Users Profile (e2e)', () => {
     expect(mockPrismaUser.update).toHaveBeenCalledWith({
       where: { id: USER_ID },
       data: { avatar: null, cover: null },
+      select: PUBLIC_USER_SELECT,
     });
   });
 

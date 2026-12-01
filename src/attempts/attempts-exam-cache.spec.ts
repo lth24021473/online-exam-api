@@ -75,15 +75,7 @@ describe('AttemptsService session from exam cache (TV1-04)', () => {
     const examCache = {
       getStudentQuestions: jest.fn().mockResolvedValue(cached),
     };
-    const service = new AttemptsService(
-      repo as unknown as AttemptsRepository,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      examCache as unknown as ExamCacheService,
-    );
+    const service = new AttemptsService(repo as unknown as AttemptsRepository, undefined, undefined, undefined, examCache as unknown as ExamCacheService);
     return { service, repo, examCache };
   }
 

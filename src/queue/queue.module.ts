@@ -14,9 +14,17 @@ import {
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
-        const host = configService.get<string>('REDIS_HOST', '127.0.0.1');
-        const port = Number(configService.get<string | number>('REDIS_PORT', 6379));
-        const password = configService.get<string>('REDIS_PASSWORD') || undefined;
+        const configuredHost = configService.get<string>('REDIS_HOST');
+        const configuredUrl = configService.get<string>('REDIS_URL');
+        const isConfigured = Boolean(
+          configuredHost?.trim() || configuredUrl?.trim(),
+        );
+        const host = configuredHost || '127.0.0.1';
+        const port = Number(
+          configService.get<string | number>('REDIS_PORT', 6379),
+        );
+        const password =
+          configService.get<string>('REDIS_PASSWORD') || undefined;
 
         return {
           connection: {
@@ -25,6 +33,13 @@ import {
             password,
             maxRetriesPerRequest: null,
             enableReadyCheck: false,
+            ...(isConfigured
+              ? {}
+              : {
+                  lazyConnect: true,
+                  enableOfflineQueue: false,
+                  retryStrategy: () => null,
+                }),
           },
         };
       },

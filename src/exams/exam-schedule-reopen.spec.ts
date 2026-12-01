@@ -1,49 +1,62 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { ExamStatus, Role } from '@prisma/client';
-import { ExamsService } from './exams.service';
 import { AttemptsService } from '../attempts/attempts.service';
+import { PrismaService } from '../database/prisma.service';
+import { ExamsService } from './exams.service';
 
 describe('Exam Scheduling, Reopening & Hard Cutoff', () => {
   describe('ExamsService.reopen', () => {
     it('throws BadRequestException if exam is not CLOSED', async () => {
-      const mockRepo = {
-        findById: jest.fn().mockResolvedValue({
-          id: 'exam-1',
-          managerId: 'mgr-1',
-          status: ExamStatus.PUBLISHED,
-        }),
-        reopen: jest.fn(),
-      } as any;
-      const service = new ExamsService(mockRepo, {} as any);
+      const prisma: any = {
+        exam: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'exam-1',
+            managerId: 'mgr-1',
+            status: ExamStatus.PUBLISHED,
+          }),
+          update: jest.fn(),
+        },
+        $transaction: jest.fn((cb: any) => cb(prisma)),
+      };
+      const service = new ExamsService(prisma as PrismaService);
 
       await expect(
         service.reopen('exam-1', 'mgr-1', Role.EXAM_MANAGER),
       ).rejects.toThrow(BadRequestException);
-      expect(mockRepo.reopen).not.toHaveBeenCalled();
+      expect(prisma.exam.update).not.toHaveBeenCalled();
     });
 
-    it('successfully calls repo.reopen when exam is CLOSED', async () => {
-      const mockRepo = {
-        findById: jest.fn().mockResolvedValue({
-          id: 'exam-1',
-          managerId: 'mgr-1',
-          status: ExamStatus.CLOSED,
-        }),
-        reopen: jest.fn().mockResolvedValue({
-          id: 'exam-1',
-          status: ExamStatus.PUBLISHED,
-        }),
-      } as any;
-      const service = new ExamsService(mockRepo, {} as any);
+    it('successfully reopens exam when CLOSED with optional closesAt', async () => {
+      const prisma: any = {
+        exam: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'exam-1',
+            managerId: 'mgr-1',
+            status: ExamStatus.CLOSED,
+            updatedAt: new Date(),
+          }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          update: jest.fn().mockResolvedValue({
+            id: 'exam-1',
+            status: ExamStatus.PUBLISHED,
+          }),
+        },
+        $transaction: jest.fn((cb: any) => cb(prisma)),
+      };
+      const service = new ExamsService(prisma as PrismaService);
 
       const result = await service.reopen('exam-1', 'mgr-1', Role.EXAM_MANAGER, {
         closesAt: '2026-10-25T17:00:00.000Z',
       });
       expect(result.status).toBe(ExamStatus.PUBLISHED);
-      expect(mockRepo.reopen).toHaveBeenCalledWith(
-        'exam-1',
-        new Date('2026-10-25T17:00:00.000Z'),
-      );
+      expect(prisma.exam.update).toHaveBeenCalledWith({
+        where: { id: 'exam-1' },
+        data: {
+          status: ExamStatus.PUBLISHED,
+          closedAt: null,
+          closesAt: new Date('2026-10-25T17:00:00.000Z'),
+        },
+      });
     });
   });
 
@@ -112,38 +125,39 @@ describe('Exam Scheduling, Reopening & Hard Cutoff', () => {
     });
 
     it('applies Hard Cutoff: bounds deadlineAt to closesAt if closesAt is sooner than full duration', async () => {
-      // Closes in 10 minutes, but duration is 60 minutes
       const closesAt = new Date(Date.now() + 10 * 60_000);
       let capturedDeadline: Date | undefined;
 
       const mockRepo = {
         findExamForStart: jest.fn().mockResolvedValue({
           ...defaultExam,
-          durationMinutes: 60,
           closesAt,
         }),
         findInProgress: jest.fn().mockResolvedValue(null),
         countSubmitted: jest.fn().mockResolvedValue(0),
-        createOrResume: jest.fn().mockImplementation((args) => {
-          capturedDeadline = args.deadlineAt;
+        createOrResume: jest.fn().mockImplementation(async (data) => {
+          capturedDeadline = data.deadlineAt;
           return {
-            resumed: false,
             attempt: {
               id: 'attempt-1',
-              deadlineAt: args.deadlineAt,
+              examId: 'exam-1',
+              userId: 'user-1',
+              status: 'IN_PROGRESS',
+              startedAt: new Date(),
+              deadlineAt: data.deadlineAt,
+              totalQuestions: 5,
             },
+            resumed: false,
           };
         }),
+        listQuestions: jest.fn().mockResolvedValue([]),
+        listAnswers: jest.fn().mockResolvedValue([]),
       } as any;
 
       const service = new AttemptsService(mockRepo);
-      // Stub buildSession to avoid needing full questions
-      (service as any).buildSession = jest.fn().mockResolvedValue({
-        attemptId: 'attempt-1',
-        deadlineAt: closesAt.toISOString(),
-      });
+      const res = await service.start('user-1', 'exam-1');
 
-      await service.start('user-1', 'exam-1');
+      expect(res.resumed).toBe(false);
       expect(capturedDeadline).toEqual(closesAt);
     });
   });

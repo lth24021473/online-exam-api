@@ -1,7 +1,7 @@
-import { ExamStatus, Role } from '@prisma/client';
-import { ExamsService } from './exams.service';
-import { ExamsRepository } from './exams.repository';
+import { ExamStatus, QuestionType, Role } from '@prisma/client';
+import { PrismaService } from '../database/prisma.service';
 import { CachedExamView, ExamCacheService } from './exam-cache.service';
+import { ExamsService } from './exams.service';
 
 const STUDENT_ID = '507f1f77bcf86cd799439011';
 const MANAGER_ID = '507f1f77bcf86cd799439012';
@@ -13,6 +13,7 @@ const baseExam = {
   instructions: 'Read carefully',
   durationMinutes: 60,
   maxAttempts: 1,
+  accessCode: null,
   enableProctoring: true,
   maxViolations: 3,
   status: ExamStatus.PUBLISHED,
@@ -28,23 +29,12 @@ const baseExam = {
     {
       id: 'q1',
       examId: 'exam-1',
+      type: QuestionType.SINGLE_CHOICE,
       content: '2 + 2 = ?',
       position: 1,
       options: [
-        {
-          id: 'o1',
-          questionId: 'q1',
-          content: '3',
-          position: 0,
-          isCorrect: false,
-        },
-        {
-          id: 'o2',
-          questionId: 'q1',
-          content: '4',
-          position: 1,
-          isCorrect: true,
-        },
+        { id: 'o1', questionId: 'q1', content: '3', position: 0, isCorrect: false },
+        { id: 'o2', questionId: 'q1', content: '4', position: 1, isCorrect: true },
       ],
     },
   ],
@@ -54,8 +44,6 @@ function createCache() {
   let student: CachedExamView | null = null;
   let grading: CachedExamView | null = null;
   return {
-    student,
-    grading,
     getStudentExam: jest.fn(async () => student),
     getGradingExam: jest.fn(async () => grading),
     setStudentExam: jest.fn(async (_id: string, view: CachedExamView) => {
@@ -69,24 +57,39 @@ function createCache() {
   };
 }
 
-function createRepo(exam: any = baseExam) {
-  return {
-    findById: jest.fn().mockResolvedValue(exam),
-    isClassroomMember: jest.fn().mockResolvedValue(true),
-    update: jest.fn().mockResolvedValue(exam),
-    publish: jest.fn().mockResolvedValue(exam),
-    close: jest.fn().mockResolvedValue(exam),
-    reopen: jest.fn().mockResolvedValue(exam),
-    delete: jest.fn().mockResolvedValue(exam),
+function createPrisma(exam: any = baseExam) {
+  const prisma: any = {
+    exam: {
+      findUnique: jest.fn().mockResolvedValue(exam),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      update: jest.fn().mockResolvedValue(exam),
+      delete: jest.fn().mockResolvedValue(exam),
+    },
+    question: {
+      findMany: jest.fn().mockResolvedValue(exam.questions),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    option: { deleteMany: jest.fn().mockResolvedValue({ count: 2 }) },
+    attempt: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    attemptAnswer: {
+      count: jest.fn().mockResolvedValue(0),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    classroomMember: { findUnique: jest.fn().mockResolvedValue({ id: 'cm-1' }) },
+    $transaction: jest.fn((cb: any) => cb(prisma)),
   };
+  return prisma;
 }
 
 describe('ExamsService exam cache (TV1-04)', () => {
   it('serves the student view from exam:student and never caches the answer key', async () => {
     const cache = createCache();
-    const repo = createRepo();
+    const prisma = createPrisma();
     const service = new ExamsService(
-      repo as unknown as ExamsRepository,
+      prisma as unknown as PrismaService,
       cache as unknown as ExamCacheService,
     );
 
@@ -102,34 +105,30 @@ describe('ExamsService exam cache (TV1-04)', () => {
 
     const second = await service.findOne('exam-1', STUDENT_ID, Role.STUDENT);
     expect(second).toEqual(first);
-    expect(repo.findById).toHaveBeenCalledTimes(1);
+    expect(prisma.exam.findUnique).toHaveBeenCalledTimes(1);
   });
 
   it('serves the grading view with isCorrect to managers', async () => {
     const cache = createCache();
-    const repo = createRepo();
+    const prisma = createPrisma();
     const service = new ExamsService(
-      repo as unknown as ExamsRepository,
+      prisma as unknown as PrismaService,
       cache as unknown as ExamCacheService,
     );
 
     const exam = await service.findOne('exam-1', MANAGER_ID, Role.EXAM_MANAGER);
 
-    expect(exam.questions[0].options[1]).toMatchObject({
-      isCorrect: true,
-    });
+    expect(exam.questions[0].options[1]).toMatchObject({ isCorrect: true });
     expect(cache.setGradingExam).toHaveBeenCalledTimes(1);
     expect(cache.setStudentExam).not.toHaveBeenCalled();
   });
 
   it('does not let a student read the grading cache', async () => {
     const cache = createCache();
-    // Simulate a manager having filled the grading cache; the student key is
-    // still empty, so the student must be served the sanitized view.
     await cache.setGradingExam('exam-1', {} as CachedExamView);
-    const repo = createRepo();
+    const prisma = createPrisma();
     const service = new ExamsService(
-      repo as unknown as ExamsRepository,
+      prisma as unknown as PrismaService,
       cache as unknown as ExamCacheService,
     );
 
@@ -147,9 +146,9 @@ describe('ExamsService exam cache (TV1-04)', () => {
     ['reopen', ExamStatus.CLOSED],
   ] as const)('invalidates both views after %s', async (operation, status) => {
     const cache = createCache();
-    const repo = createRepo({ ...baseExam, status });
+    const prisma = createPrisma({ ...baseExam, status });
     const service = new ExamsService(
-      repo as unknown as ExamsRepository,
+      prisma as unknown as PrismaService,
       cache as unknown as ExamCacheService,
     );
 
@@ -168,9 +167,9 @@ describe('ExamsService exam cache (TV1-04)', () => {
 
   it('invalidates both views after deletion', async () => {
     const cache = createCache();
-    const repo = createRepo();
+    const prisma = createPrisma();
     const service = new ExamsService(
-      repo as unknown as ExamsRepository,
+      prisma as unknown as PrismaService,
       cache as unknown as ExamCacheService,
     );
 

@@ -1,43 +1,64 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
-import { ExamStatus, Prisma, QuestionType, Role } from '@prisma/client';
-import { ExamsRepository } from './exams.repository';
+import { ClassroomsService } from '../classrooms/classrooms.service';
 import {
-  CachedExamView,
-  ExamCacheService,
-} from './exam-cache.service';
+  AttemptStatus,
+  ExamStatus,
+  Prisma,
+  QuestionType,
+  Role,
+} from '@prisma/client';
+import { PrismaService } from '../database/prisma.service';
 import { CreateExamDto } from './dto/create-exam.dto';
-import { UpdateExamDto } from './dto/update-exam.dto';
-import { ReopenExamDto } from './dto/reopen-exam.dto';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
-
-type ExamWithQuestions = NonNullable<
-  Awaited<ReturnType<ExamsRepository['findById']>>
->;
+import { ReopenExamDto } from './dto/reopen-exam.dto';
+import { UpdateExamDto } from './dto/update-exam.dto';
+import { CachedExamView, ExamCacheService } from './exam-cache.service';
+import { lockExamStatus, retryExamWrite } from './exam-write-conflict';
+import { validateQuestionForPublish } from './question-validity';
 
 @Injectable()
 export class ExamsService {
   constructor(
-    private readonly examsRepository: ExamsRepository,
+    private readonly prisma: PrismaService,
     @Optional()
     private readonly examCache?: ExamCacheService,
+    @Optional()
+    @Inject(forwardRef(() => ClassroomsService))
+    private readonly classroomsService?: ClassroomsService,
   ) {}
 
+  private findExamById(id: string) {
+    return this.prisma.exam.findUnique({
+      where: { id },
+      include: {
+        questions: {
+          orderBy: { position: 'asc' },
+          include: { options: { orderBy: { position: 'asc' } } },
+        },
+      },
+    });
+  }
+
   async findOneOrFail(id: string) {
-    const exam = await this.examsRepository.findById(id);
+    const exam = await this.findExamById(id);
     if (!exam) throw new NotFoundException('Exam not found');
     return exam;
   }
 
   private assertOwner(exam: { managerId: string }, userId: string, role: Role) {
-    if (role === Role.ADMIN) return; // ADMIN bypasses ownership
-    if (exam.managerId !== userId)
+    if (role === Role.ADMIN) return;
+    if (exam.managerId !== userId) {
       throw new ForbiddenException('You do not own this exam');
+    }
   }
 
   private validateSchedule(
@@ -66,6 +87,7 @@ export class ExamsService {
       id: string;
       maxAttempts?: number | null;
       accessCode?: string | null;
+      requiresAccessCode?: boolean;
     },
   >(
     exam: T,
@@ -77,24 +99,92 @@ export class ExamsService {
     hasActiveAttempt: boolean;
   } {
     const { accessCode, ...rest } = exam;
+    const requiresAccessCode = exam.requiresAccessCode;
     const maxAttempts = exam.maxAttempts ?? 1;
     const attemptsUsed = stats?.attemptsUsed ?? 0;
     const remainingAttempts = Math.max(0, maxAttempts - attemptsUsed);
     const hasActiveAttempt = stats?.hasActiveAttempt ?? false;
     return {
       ...rest,
-      requiresAccessCode: Boolean(accessCode && accessCode.trim().length > 0),
+      requiresAccessCode:
+        requiresAccessCode ?? Boolean(accessCode && accessCode.trim().length > 0),
       attemptsUsed,
       remainingAttempts,
       hasActiveAttempt,
     };
   }
 
+  private async getStudentAttemptStatsForExams(
+    userId: string,
+    examIds: string[],
+  ): Promise<Map<string, { attemptsUsed: number; hasActiveAttempt: boolean }>> {
+    const result = new Map<
+      string,
+      { attemptsUsed: number; hasActiveAttempt: boolean }
+    >();
+    if (examIds.length === 0 || !this.prisma.attempt?.findMany) {
+      return result;
+    }
+
+    const attempts = await this.prisma.attempt.findMany({
+      where: {
+        userId,
+        examId: { in: examIds },
+        status: { in: [AttemptStatus.SUBMITTED, AttemptStatus.IN_PROGRESS] },
+      },
+      select: {
+        examId: true,
+        status: true,
+        deadlineAt: true,
+      },
+    });
+    if (!Array.isArray(attempts)) {
+      return result;
+    }
+
+    const now = Date.now();
+    for (const attempt of attempts) {
+      const current = result.get(attempt.examId) ?? {
+        attemptsUsed: 0,
+        hasActiveAttempt: false,
+      };
+      if (attempt.status === AttemptStatus.SUBMITTED) {
+        current.attemptsUsed += 1;
+      } else if (
+        attempt.status === AttemptStatus.IN_PROGRESS &&
+        attempt.deadlineAt.getTime() > now
+      ) {
+        current.hasActiveAttempt = true;
+      }
+      result.set(attempt.examId, current);
+    }
+
+    return result;
+  }
+
+  private async isClassroomMemberFallback(
+    classroomId: string,
+    userId: string,
+  ): Promise<boolean> {
+    const member = await this.prisma.classroomMember.findUnique({
+      where: {
+        classroomId_userId: {
+          classroomId,
+          userId,
+        },
+      },
+    });
+    return !!member;
+  }
+
   async create(managerId: string, dto: CreateExamDto, role?: Role) {
     if (dto.classroomId) {
-      const classroom = await this.examsRepository.findClassroomById(
-        dto.classroomId,
-      );
+      const classroom = this.classroomsService
+        ? await this.classroomsService.findOwner(dto.classroomId)
+        : await this.prisma.classroom.findUnique({
+            where: { id: dto.classroomId },
+            select: { id: true, managerId: true },
+          });
       if (!classroom) {
         throw new NotFoundException('Lớp học không tồn tại');
       }
@@ -109,45 +199,60 @@ export class ExamsService {
 
     const accessCode = this.normalizeAccessCode(dto.accessCode);
 
-    return this.examsRepository.create({
-      title: dto.title,
-      description: dto.description,
-      instructions: dto.instructions,
-      durationMinutes: dto.durationMinutes,
-      maxAttempts: dto.maxAttempts ?? 1,
-      ...(accessCode !== null ? { accessCode } : {}),
-      enableProctoring: dto.enableProctoring ?? true,
-      maxViolations: dto.maxViolations ?? 3,
-      opensAt,
-      closesAt,
-      manager: { connect: { id: managerId } },
-      ...(dto.classroomId
-        ? { classroom: { connect: { id: dto.classroomId } } }
-        : {}),
+    return this.prisma.exam.create({
+      data: {
+        title: dto.title,
+        description: dto.description,
+        instructions: dto.instructions,
+        durationMinutes: dto.durationMinutes,
+        maxAttempts: dto.maxAttempts ?? 1,
+        ...(accessCode !== null ? { accessCode } : {}),
+        enableProctoring: dto.enableProctoring ?? true,
+        maxViolations: dto.maxViolations ?? 3,
+        opensAt,
+        closesAt,
+        manager: { connect: { id: managerId } },
+        ...(dto.classroomId
+          ? { classroom: { connect: { id: dto.classroomId } } }
+          : {}),
+      },
     });
   }
 
   async findAll(userId: string, role: Role) {
-    if (role === Role.ADMIN) return this.examsRepository.findAll();
-    if (role === Role.EXAM_MANAGER)
-      return this.examsRepository.findManyByManager(userId);
-    const exams = await this.examsRepository.findManyPublished();
-    if (typeof this.examsRepository.getStudentAttemptStatsForExams === 'function') {
-      const statsMap =
-        await this.examsRepository.getStudentAttemptStatsForExams(
-          userId,
-          exams.map((exam) => exam.id),
-        );
-      return exams.map((exam) =>
-        this.sanitizeExamForStudent(exam, statsMap.get(exam.id)),
-      );
+    if (role === Role.ADMIN) {
+      return this.prisma.exam.findMany({
+        where: {},
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { questions: true, attempts: true } } },
+      });
     }
-    return exams.map((exam) => {
-      if ('accessCode' in exam) {
-        return this.sanitizeExamForStudent(exam);
-      }
-      return exam;
+    if (role === Role.EXAM_MANAGER) {
+      return this.prisma.exam.findMany({
+        where: {
+          managerId: userId,
+          OR: [{ classroomId: null }, { classroomId: { isSet: false } }],
+        },
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { questions: true, attempts: true } } },
+      });
+    }
+
+    const exams = await this.prisma.exam.findMany({
+      where: {
+        status: ExamStatus.PUBLISHED,
+        OR: [{ classroomId: null }, { classroomId: { isSet: false } }],
+      },
+      orderBy: { publishedAt: 'desc' },
+      include: { _count: { select: { questions: true } } },
     });
+    const statsMap = await this.getStudentAttemptStatsForExams(
+      userId,
+      exams.map((exam) => exam.id),
+    );
+    return exams.map((exam) =>
+      this.sanitizeExamForStudent(exam, statsMap.get(exam.id)),
+    );
   }
 
   async findByClassroom(
@@ -155,32 +260,34 @@ export class ExamsService {
     userRole: Role,
     userId?: string,
   ) {
-    const exams = await this.examsRepository.findByClassroom(
-      classroomId,
-      userRole,
-    );
+    const exams = await this.prisma.exam.findMany({
+      where: {
+        classroomId,
+        ...(userRole === Role.STUDENT ? { status: ExamStatus.PUBLISHED } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        _count: {
+          select: {
+            questions: true,
+            attempts: true,
+          },
+        },
+      },
+    });
     if (userRole !== Role.STUDENT) {
       return exams;
     }
-    if (
-      userId &&
-      typeof this.examsRepository.getStudentAttemptStatsForExams === 'function'
-    ) {
-      const statsMap =
-        await this.examsRepository.getStudentAttemptStatsForExams(
+
+    const statsMap = userId
+      ? await this.getStudentAttemptStatsForExams(
           userId,
           exams.map((exam) => exam.id),
-        );
-      return exams.map((exam) =>
-        this.sanitizeExamForStudent(exam, statsMap.get(exam.id)),
-      );
-    }
-    return exams.map((exam) => {
-      if ('accessCode' in exam) {
-        return this.sanitizeExamForStudent(exam);
-      }
-      return exam;
-    });
+        )
+      : new Map();
+    return exams.map((exam) =>
+      this.sanitizeExamForStudent(exam, statsMap.get(exam.id)),
+    );
   }
 
   async findOne(id: string, userId: string, role: Role) {
@@ -189,19 +296,19 @@ export class ExamsService {
       ? await this.examCache?.getStudentExam?.(id)
       : await this.examCache?.getGradingExam?.(id);
 
-    const exam = cached ? this.fromCachedView(cached) : await this.findOneOrFail(id);
+    const exam = cached
+      ? this.fromCachedView(cached)
+      : await this.findOneOrFail(id);
     if (!cached) {
-      // Students only ever fill the sanitized view; managers/admins fill the
-      // grading view. Never mix the two or cached answers could leak.
       if (isStudent) {
         await this.examCache?.setStudentExam?.(
           id,
-          this.toCachedView(exam as ExamWithQuestions, true),
+          this.toCachedView(exam as any, true),
         );
       } else {
         await this.examCache?.setGradingExam?.(
           id,
-          this.toCachedView(exam as ExamWithQuestions, false),
+          this.toCachedView(exam as any, false),
         );
       }
     }
@@ -209,10 +316,9 @@ export class ExamsService {
     if (exam.classroomId) {
       const isOwner = exam.managerId === userId;
       const isAdmin = role === Role.ADMIN;
-      const isMember = await this.examsRepository.isClassroomMember(
-        exam.classroomId,
-        userId,
-      );
+      const isMember = this.classroomsService
+        ? await this.classroomsService.isMember(exam.classroomId, userId)
+        : await this.isClassroomMemberFallback(exam.classroomId, userId);
       if (!isOwner && !isAdmin && !isMember) {
         throw new ForbiddenException(
           'Đề thi này chỉ dành cho học sinh trong lớp',
@@ -223,24 +329,29 @@ export class ExamsService {
     if (role === Role.ADMIN) return exam;
     if (role === Role.EXAM_MANAGER) {
       this.assertOwner(exam, userId, role);
-    } else if (exam.status !== ExamStatus.PUBLISHED) {
+      return exam;
+    }
+    if (exam.status !== ExamStatus.PUBLISHED) {
       throw new ForbiddenException('Exam is not published');
     }
-    if (isStudent) {
-      return this.toStudentView(exam);
-    }
-    return exam;
+
+    const statsMap = await this.getStudentAttemptStatsForExams(userId, [id]);
+    return this.sanitizeExamForStudent(
+      this.toStudentView(exam),
+      statsMap.get(id),
+    );
   }
 
-  /** Strip the answer key from every question before it leaves the service. */
-  private toStudentView(exam: {
-    questions: Array<{
-      id: string;
-      content: string;
-      position: number;
-      options: Array<{ id: string; content: string; position: number }>;
-    }>;
-  }) {
+  private toStudentView<
+    T extends {
+      questions: Array<{
+        id: string;
+        content: string;
+        position: number;
+        options: Array<{ id: string; content: string; position: number }>;
+      }>;
+    },
+  >(exam: T) {
     return {
       ...exam,
       questions: exam.questions.map((question) => ({
@@ -255,7 +366,7 @@ export class ExamsService {
   }
 
   private toCachedView(
-    exam: ExamWithQuestions,
+    exam: NonNullable<Awaited<ReturnType<ExamsService['findExamById']>>>,
     studentView: boolean,
   ): CachedExamView {
     return {
@@ -271,6 +382,9 @@ export class ExamsService {
         status: exam.status,
         managerId: exam.managerId,
         classroomId: exam.classroomId,
+        requiresAccessCode: Boolean(
+          exam.accessCode && exam.accessCode.trim().length > 0,
+        ),
         opensAt: exam.opensAt,
         closesAt: exam.closesAt,
         publishedAt: exam.publishedAt,
@@ -281,6 +395,7 @@ export class ExamsService {
       questions: exam.questions.map((question) => ({
         id: question.id,
         examId: question.examId,
+        type: question.type ?? QuestionType.SINGLE_CHOICE,
         content: question.content,
         position: question.position,
         options: question.options.map((option) =>
@@ -337,73 +452,132 @@ export class ExamsService {
     }
     if (dto.opensAt !== undefined) updateData.opensAt = nextOpensAt;
     if (dto.closesAt !== undefined) updateData.closesAt = nextClosesAt;
-    if (dto.enableProctoring !== undefined) updateData.enableProctoring = dto.enableProctoring;
-    if (dto.maxViolations !== undefined) updateData.maxViolations = dto.maxViolations;
+    if (dto.enableProctoring !== undefined) {
+      updateData.enableProctoring = dto.enableProctoring;
+    }
+    if (dto.maxViolations !== undefined) {
+      updateData.maxViolations = dto.maxViolations;
+    }
 
     if (exam.status === ExamStatus.DRAFT) {
-      if (dto.durationMinutes !== undefined) updateData.durationMinutes = dto.durationMinutes;
-      const updated = await this.examsRepository.update(
-        id,
-        updateData,
-        ExamStatus.DRAFT,
-      );
+      if (dto.durationMinutes !== undefined) {
+        updateData.durationMinutes = dto.durationMinutes;
+      }
+      const updated = await this.updateWithLock(id, updateData, ExamStatus.DRAFT);
       await this.examCache?.invalidate?.(id);
       return updated;
     }
     if (dto.durationMinutes !== undefined) {
       throw new BadRequestException('Duration cannot be modified after publish');
     }
-    const updated = await this.examsRepository.update(
-      id,
-      updateData,
-      exam.status,
-    );
+    const updated = await this.updateWithLock(id, updateData, exam.status);
     await this.examCache?.invalidate?.(id);
     return updated;
+  }
+
+  private updateWithLock(
+    id: string,
+    data: Prisma.ExamUpdateInput,
+    expectedStatus?: ExamStatus,
+  ) {
+    return retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        if (expectedStatus) {
+          await lockExamStatus(tx, id, expectedStatus);
+        }
+        return tx.exam.update({ where: { id }, data });
+      }),
+    );
   }
 
   async remove(id: string, managerId: string, role: Role) {
     const exam = await this.findOneOrFail(id);
     this.assertOwner(exam, managerId, role);
-    await this.examsRepository.delete(id);
+    await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        const current = await tx.exam.findUnique({
+          where: { id },
+          select: { status: true },
+        });
+        if (!current) throw new NotFoundException('Exam not found');
+        await lockExamStatus(tx, id, current.status);
+        const questions = await tx.question.findMany({
+          where: { examId: id },
+          select: { id: true },
+        });
+        const questionIds = questions.map((question) => question.id);
+        const attempts = await tx.attempt.findMany({
+          where: { examId: id },
+          select: { id: true },
+        });
+        const attemptIds = attempts.map((attempt) => attempt.id);
+        if (
+          await tx.attemptAnswer.count({
+            where: {
+              attemptId: { notIn: attemptIds },
+              OR: [
+                { questionId: { in: questionIds } },
+                { selectedOption: { questionId: { in: questionIds } } },
+              ],
+            },
+          })
+        ) {
+          throw new ConflictException(
+            'Exam content is referenced by another exam attempt',
+          );
+        }
+        await tx.attemptAnswer.deleteMany({
+          where: { attemptId: { in: attemptIds } },
+        });
+        await tx.attempt.deleteMany({ where: { examId: id } });
+        await tx.option.deleteMany({
+          where: { questionId: { in: questionIds } },
+        });
+        await tx.question.deleteMany({ where: { examId: id } });
+        return tx.exam.delete({ where: { id } });
+      }),
+    );
     await this.examCache?.invalidate?.(id);
   }
 
   async publish(id: string, managerId: string, role: Role) {
     const exam = await this.findOneOrFail(id);
     this.assertOwner(exam, managerId, role);
-    if (exam.status !== ExamStatus.DRAFT)
+    if (exam.status !== ExamStatus.DRAFT) {
       throw new BadRequestException('Only DRAFT exams can be published');
-    if (exam.questions.length === 0)
+    }
+    if (exam.questions.length === 0) {
       throw new BadRequestException(
         'Exam must have at least one question before publishing',
       );
-    if (
-      exam.questions.some((question) => {
-        const type = question.type ?? QuestionType.SINGLE_CHOICE;
-        const correctCount = question.options.filter(
-          (option) => option.isCorrect,
-        ).length;
-        if (
-          !question.content.trim() ||
-          question.options.some((option) => !option.content.trim())
-        ) {
-          return true;
-        }
-        if (type === QuestionType.TRUE_FALSE) {
-          return question.options.length !== 2 || correctCount !== 1;
-        }
-        if (type === QuestionType.MULTIPLE_CHOICE) {
-          return question.options.length < 2 || correctCount < 1;
-        }
-        return question.options.length < 2 || correctCount !== 1;
-      })
-    ) {
+    }
+    if (exam.questions.some((q) => !validateQuestionForPublish(q))) {
       throw new BadRequestException(
         'Each question must have valid options and correct answer(s) for its question type',
       );
     }
-    const published = await this.examsRepository.publish(id);
+
+    const published = await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await lockExamStatus(tx, id, ExamStatus.DRAFT);
+        const questions = await tx.question.findMany({
+          where: { examId: id },
+          include: { options: true },
+        });
+        if (
+          !questions.length ||
+          questions.some((q) => !validateQuestionForPublish(q))
+        ) {
+          throw new BadRequestException(
+            'Each question must have valid options and correct answer(s) for its question type',
+          );
+        }
+        return tx.exam.update({
+          where: { id },
+          data: { status: ExamStatus.PUBLISHED, publishedAt: new Date() },
+        });
+      }),
+    );
     await this.examCache?.invalidate?.(id);
     return published;
   }
@@ -411,9 +585,18 @@ export class ExamsService {
   async close(id: string, managerId: string, role: Role) {
     const exam = await this.findOneOrFail(id);
     this.assertOwner(exam, managerId, role);
-    if (exam.status !== ExamStatus.PUBLISHED)
+    if (exam.status !== ExamStatus.PUBLISHED) {
       throw new BadRequestException('Only PUBLISHED exams can be closed');
-    const closed = await this.examsRepository.close(id);
+    }
+    const closed = await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await lockExamStatus(tx, id, ExamStatus.PUBLISHED);
+        return tx.exam.update({
+          where: { id },
+          data: { status: ExamStatus.CLOSED, closedAt: new Date() },
+        });
+      }),
+    );
     await this.examCache?.invalidate?.(id);
     return closed;
   }
@@ -426,10 +609,26 @@ export class ExamsService {
   ) {
     const exam = await this.findOneOrFail(id);
     this.assertOwner(exam, managerId, role);
-    if (exam.status !== ExamStatus.CLOSED)
+    if (exam.status !== ExamStatus.CLOSED) {
       throw new BadRequestException('Only CLOSED exams can be reopened');
+    }
     const closesAt = dto?.closesAt ? new Date(dto.closesAt) : undefined;
-    const reopened = await this.examsRepository.reopen(id, closesAt);
+    if (closesAt !== undefined) {
+      this.validateSchedule(exam.opensAt, closesAt);
+    }
+    const reopened = await retryExamWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await lockExamStatus(tx, id, ExamStatus.CLOSED);
+        const data: Prisma.ExamUpdateInput = {
+          status: ExamStatus.PUBLISHED,
+          closedAt: null,
+        };
+        if (closesAt !== undefined) {
+          data.closesAt = closesAt;
+        }
+        return tx.exam.update({ where: { id }, data });
+      }),
+    );
     await this.examCache?.invalidate?.(id);
     return reopened;
   }
@@ -442,6 +641,46 @@ export class ExamsService {
   ) {
     const exam = await this.findOneOrFail(id);
     this.assertOwner(exam, userId, role);
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+    const rawQuery = query as ExamResultsQueryDto & { skip?: number; take?: number };
+    const skip = rawQuery.skip ?? (page - 1) * limit;
+    const take = rawQuery.take ?? limit;
+
+    const [items, total, summaryStats] = await Promise.all([
+      this.prisma.examLeaderboard.findMany({
+        where: { examId: id },
+        skip,
+        take,
+        orderBy: [{ bestScore: 'desc' }, { durationSeconds: 'asc' }],
+      }),
+      this.prisma.examLeaderboard.count({ where: { examId: id } }),
+      this.prisma.examSummaryStats.findUnique({ where: { examId: id } }),
+    ]);
+
+    const rankedItems = items.map((item, idx) => ({
+      rank: skip + idx + 1,
+      ...item,
+    }));
+
+    const stats = summaryStats ?? {
+      totalAttempts: 0,
+      submittedCount: 0,
+      inProgressCount: 0,
+      cancelledCount: 0,
+      averageScore: null,
+      highestScore: null,
+      lowestScore: null,
+    };
+
+    const meta = {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+    };
+
     return {
       exam: {
         id: exam.id,
@@ -451,7 +690,13 @@ export class ExamsService {
         enableProctoring: exam.enableProctoring,
         maxViolations: exam.maxViolations,
       },
-      ...(await this.examsRepository.listResults(id, query)),
+      items: rankedItems,
+      data: rankedItems,
+      leaderboard: rankedItems,
+      total,
+      meta,
+      stats,
+      summary: stats,
     };
   }
 }

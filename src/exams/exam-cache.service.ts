@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { QuestionType } from '@prisma/client';
 import { RedisService } from '../redis/redis.service';
 
 export const EXAM_CACHE_TTL_SECONDS = 15 * 60;
@@ -16,6 +17,7 @@ export interface CachedExam {
   status: string;
   managerId: string;
   classroomId: string | null;
+  requiresAccessCode?: boolean;
   opensAt: Date | null;
   closesAt: Date | null;
   publishedAt: Date | null;
@@ -35,6 +37,7 @@ export interface CachedOption {
 export interface CachedQuestion {
   id: string;
   examId?: string;
+  type?: QuestionType;
   content: string;
   position: number;
   options: CachedOption[];

@@ -1,18 +1,15 @@
 import { Module } from '@nestjs/common';
-import { PrismaModule } from '../database/prisma.module';
-import { UsersRepository } from './users.repository';
-import { UsersService } from './users.service';
-import { UsersController } from './users.controller';
-import { AdminUsersController } from './admin-users.controller';
 import { AuthSecurityModule } from '../auth/auth-security.module';
+import { PrismaModule } from '../database/prisma.module';
 import { StorageModule } from '../storage/storage.module';
+import { AdminUsersController } from './admin-users.controller';
+import { UsersController } from './users.controller';
+import { UsersService } from './users.service';
 
 @Module({
   imports: [PrismaModule, AuthSecurityModule, StorageModule],
   controllers: [UsersController, AdminUsersController],
-
-  providers: [UsersRepository, UsersService],
-
+  providers: [UsersService],
   exports: [UsersService],
 })
 export class UsersModule {}

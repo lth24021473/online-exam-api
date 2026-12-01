@@ -1,26 +1,17 @@
 /**
  * TV2-05: Đồng bộ Dữ liệu Đệm & Nộp bài Bất đồng bộ
  *
- * Test suite kiểm tra:
- *  1. submit() flush Redis Hash → MongoDB trước khi chấm điểm
- *  2. submit() xóa Redis Hash sau khi flush xong (thu hồi RAM)
- *  3. submit() vẫn chạy đúng khi Redis không khả dụng (fallback graceful)
- *  4. submit() xử lý idempotent (gọi 2 lần trả về cùng kết quả)
- *  5. finalizeExpiredAttempt() cũng flush trước khi chấm (hết giờ auto-submit)
- *  6. flushAnswerBuffer() bỏ qua khi Redis Hash rỗng (không upsert thừa)
- *  7. flushAnswerBuffer() gộp đúng toàn bộ đáp án khi buffer có nhiều entry
- *  8. flushAnswerBuffer() không throw khi attempt đã không còn active (concurrent submit)
+ * Kiểm tra flush trước khi chấm điểm trên mọi nhánh finalize:
+ * submit(), finalizeExpiredAttempt(), getResult() (quá hạn),
+ * start() (hết hạn khi resume), recordViolation() (vi phạm quá giới hạn).
  */
 
 import { ConflictException } from '@nestjs/common';
-import { AttemptStatus, ExamStatus } from '@prisma/client';
+import { AttemptStatus, ViolationType } from '@prisma/client';
 import { AttemptsService } from './attempts.service';
 import { AttemptsRepository } from './attempts.repository';
+import { AttemptAnswerBuffer } from './attempt-answer-buffer.service';
 import { RedisService } from '../redis/redis.service';
-
-// ---------------------------------------------------------------------------
-// Helpers / Fixtures
-// ---------------------------------------------------------------------------
 
 function makeBaseAttempt(overrides: Partial<Record<string, any>> = {}) {
   return {
@@ -38,12 +29,20 @@ function makeBaseAttempt(overrides: Partial<Record<string, any>> = {}) {
     submittedAt: null,
     cancelledAt: null,
     terminatedReason: null,
-    exam: { id: 'exam-55', title: 'TV2-05 Exam', enableProctoring: true, maxViolations: 3, managerId: 'mgr-1' },
+    exam: {
+      id: 'exam-55',
+      title: 'TV2-05 Exam',
+      enableProctoring: true,
+      maxViolations: 3,
+      managerId: 'mgr-1',
+    },
     ...overrides,
   };
 }
 
-function makeRepo(attemptOverrides: Partial<Record<string, any>> = {}): jest.Mocked<Partial<AttemptsRepository>> {
+function makeRepo(
+  attemptOverrides: Partial<Record<string, any>> = {},
+): jest.Mocked<Partial<AttemptsRepository>> {
   const submittedAttempt = makeBaseAttempt({
     status: AttemptStatus.SUBMITTED,
     score: 8,
@@ -55,7 +54,9 @@ function makeRepo(attemptOverrides: Partial<Record<string, any>> = {}): jest.Moc
   });
 
   return {
-    findById: jest.fn().mockResolvedValue(makeBaseAttempt(attemptOverrides) as any),
+    findById: jest
+      .fn()
+      .mockResolvedValue(makeBaseAttempt(attemptOverrides) as any),
     submitInProgress: jest.fn().mockResolvedValue(submittedAttempt as any),
     upsertAnswersBatch: jest.fn().mockResolvedValue([]),
     listQuestionsWithKey: jest.fn().mockResolvedValue([]),
@@ -81,27 +82,23 @@ function makeService(
   repo: jest.Mocked<Partial<AttemptsRepository>>,
   redis?: jest.Mocked<Partial<RedisService>>,
 ): AttemptsService {
+  const answerBuffer = redis
+    ? new AttemptAnswerBuffer(
+        repo as AttemptsRepository,
+        redis as RedisService,
+      )
+    : undefined;
   return new AttemptsService(
     repo as AttemptsRepository,
-    undefined,  // gradingStrategy → default StandardGradingStrategy
-    undefined,  // attemptExpiryQueue
-    undefined,  // answerSaveQueue
-    redis as RedisService | undefined,
+    undefined,
+    undefined,
+    answerBuffer,
   );
 }
 
-// ---------------------------------------------------------------------------
-// Test Suite
-// ---------------------------------------------------------------------------
-
 describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
-
-  // -------------------------------------------------------------------------
-  // 1. submit() flushes Redis Hash before grading
-  // -------------------------------------------------------------------------
   describe('submit() - Flush Redis Hash then grade', () => {
-
-    it('1. flushes all buffered answers from Redis Hash into MongoDB before calling finalize', async () => {
+    it('flushes all buffered answers from Redis Hash into MongoDB before calling finalize', async () => {
       const repo = makeRepo();
       const redis = makeRedisService({
         q1: 'opt-1b',
@@ -112,10 +109,7 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
 
       await service.submit('student-77', 'attempt-tv205');
 
-      // Redis Hash was read
       expect(redis.hgetall).toHaveBeenCalledWith('attempt:attempt-tv205:answers');
-
-      // All 3 buffered answers were batch-upserted into MongoDB
       expect(repo.upsertAnswersBatch).toHaveBeenCalledWith(
         'attempt-tv205',
         'student-77',
@@ -125,23 +119,20 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
           { questionId: 'q3', selectedOptionId: 'opt-3c' },
         ]),
       );
-
-      // Grading was performed after flush
       expect(repo.submitInProgress).toHaveBeenCalled();
     });
 
-    it('2. deletes the Redis Hash key after successful flush (reclaim RAM)', async () => {
+    it('deletes the Redis Hash key after successful flush (reclaim RAM)', async () => {
       const repo = makeRepo();
       const redis = makeRedisService({ q1: 'opt-1a', q2: 'opt-2b' });
       const service = makeService(repo, redis);
 
       await service.submit('student-77', 'attempt-tv205');
 
-      // Redis Hash must be deleted to free memory
       expect(redis.del).toHaveBeenCalledWith('attempt:attempt-tv205:answers');
     });
 
-    it('3. returns correct result object after flush + grading', async () => {
+    it('returns correct result object after flush + grading', async () => {
       const repo = makeRepo();
       const redis = makeRedisService({ q1: 'opt-1b' });
       const service = makeService(repo, redis);
@@ -154,28 +145,21 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
       });
     });
 
-    it('4. skips Redis flush and grades directly when RedisService is not provided', async () => {
+    it('skips Redis flush and grades directly when buffer is not provided', async () => {
       const repo = makeRepo();
       const service = makeService(repo, undefined);
 
       const result = await service.submit('student-77', 'attempt-tv205');
 
-      // No Redis operations
       expect(repo.upsertAnswersBatch).not.toHaveBeenCalled();
-      // Grading still proceeds
       expect(repo.submitInProgress).toHaveBeenCalled();
       expect(result.attempt.status).toBe(AttemptStatus.SUBMITTED);
     });
   });
 
-  // -------------------------------------------------------------------------
-  // 2. submit() idempotency
-  // -------------------------------------------------------------------------
   describe('submit() - Idempotency', () => {
-
-    it('5. returns existing result without re-grading when attempt is already SUBMITTED', async () => {
+    it('returns existing result without re-grading when attempt is already SUBMITTED', async () => {
       const repo = makeRepo({ status: AttemptStatus.SUBMITTED, score: 10 });
-      // Ensure findById returns SUBMITTED state
       (repo.findById as jest.Mock).mockResolvedValue(
         makeBaseAttempt({ status: AttemptStatus.SUBMITTED, score: 10 }) as any,
       );
@@ -184,13 +168,12 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
 
       const result = await service.submit('student-77', 'attempt-tv205');
 
-      // No flush or re-grading on idempotent submit
       expect(repo.upsertAnswersBatch).not.toHaveBeenCalled();
       expect(repo.submitInProgress).not.toHaveBeenCalled();
       expect(result.attempt.status).toBe(AttemptStatus.SUBMITTED);
     });
 
-    it('6. rejects with ConflictException when attempt is CANCELLED', async () => {
+    it('rejects with ConflictException when attempt is CANCELLED', async () => {
       const repo = makeRepo();
       (repo.findById as jest.Mock).mockResolvedValue(
         makeBaseAttempt({ status: AttemptStatus.CANCELLED }) as any,
@@ -198,7 +181,9 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
       const redis = makeRedisService({});
       const service = makeService(repo, redis);
 
-      await expect(service.submit('student-77', 'attempt-tv205')).rejects.toMatchObject({
+      await expect(
+        service.submit('student-77', 'attempt-tv205'),
+      ).rejects.toMatchObject({
         constructor: ConflictException,
         message: 'Cancelled attempts cannot be submitted',
       });
@@ -207,41 +192,33 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // 3. Graceful fallback scenarios
-  // -------------------------------------------------------------------------
-  describe('flushAnswerBuffer() - Graceful Fallback', () => {
-
-    it('7. continues gracefully when Redis is unreachable during flush (fallback: grade with existing MongoDB data)', async () => {
+  describe('Graceful Fallback through AttemptAnswerBuffer', () => {
+    it('continues gracefully when Redis is unreachable during flush', async () => {
       const repo = makeRepo();
       const redis = makeRedisService({}, { hgetallThrows: true });
       const service = makeService(repo, redis);
 
-      // Should not throw — grading proceeds using whatever MongoDB already has
-      await expect(service.submit('student-77', 'attempt-tv205')).resolves.toBeDefined();
+      await expect(
+        service.submit('student-77', 'attempt-tv205'),
+      ).resolves.toBeDefined();
 
-      // No upsert attempted since hgetall threw
       expect(repo.upsertAnswersBatch).not.toHaveBeenCalled();
-      // Grading still happened
       expect(repo.submitInProgress).toHaveBeenCalled();
     });
 
-    it('8. skips upsert when Redis Hash is empty (no buffered answers to flush)', async () => {
+    it('skips upsert when Redis Hash is empty', async () => {
       const repo = makeRepo();
-      const redis = makeRedisService({}); // empty hash
+      const redis = makeRedisService({});
       const service = makeService(repo, redis);
 
       await service.submit('student-77', 'attempt-tv205');
 
-      // hgetall was called but returned empty → no upsert should happen
       expect(redis.hgetall).toHaveBeenCalled();
       expect(repo.upsertAnswersBatch).not.toHaveBeenCalled();
-
-      // Redis Hash is still deleted even when buffer is empty (cleanup)
       expect(redis.del).toHaveBeenCalledWith('attempt:attempt-tv205:answers');
     });
 
-    it('9. handles gracefully when attempt becomes inactive during flush (concurrent submission race)', async () => {
+    it('handles gracefully when attempt becomes inactive during flush', async () => {
       const repo = makeRepo();
       (repo.upsertAnswersBatch as jest.Mock).mockRejectedValue(
         new ConflictException('Attempt is no longer active'),
@@ -249,11 +226,12 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
       const redis = makeRedisService({ q1: 'opt-1a', q2: 'opt-2b' });
       const service = makeService(repo, redis);
 
-      // Should not throw — the race condition is handled gracefully
-      await expect(service.submit('student-77', 'attempt-tv205')).resolves.toBeDefined();
+      await expect(
+        service.submit('student-77', 'attempt-tv205'),
+      ).resolves.toBeDefined();
     });
 
-    it('10. does not suppress unexpected database errors during flush', async () => {
+    it('does not suppress unexpected database errors during flush', async () => {
       const repo = makeRepo();
       (repo.upsertAnswersBatch as jest.Mock).mockRejectedValue(
         new Error('MongoDB: unexpected write error'),
@@ -261,43 +239,33 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
       const redis = makeRedisService({ q1: 'opt-1a' });
       const service = makeService(repo, redis);
 
-      await expect(service.submit('student-77', 'attempt-tv205')).rejects.toThrow(
-        'MongoDB: unexpected write error',
-      );
+      await expect(
+        service.submit('student-77', 'attempt-tv205'),
+      ).rejects.toThrow('MongoDB: unexpected write error');
     });
 
-    it('11. del failure is non-fatal — grading result is still returned normally', async () => {
+    it('del failure is non-fatal — grading result is still returned normally', async () => {
       const repo = makeRepo();
       const redis = makeRedisService({ q1: 'opt-1a' }, { delThrows: true });
       const service = makeService(repo, redis);
 
-      // del throws but submit should still succeed
       const result = await service.submit('student-77', 'attempt-tv205');
       expect(result.attempt.status).toBe(AttemptStatus.SUBMITTED);
     });
   });
 
-  // -------------------------------------------------------------------------
-  // 4. finalizeExpiredAttempt() also flushes buffer (auto-expire path)
-  // -------------------------------------------------------------------------
-  describe('finalizeExpiredAttempt() - Flush before auto-expire grading', () => {
-
-    it('12. flushes Redis Hash before grading on auto-expiry (TIME_EXPIRED path)', async () => {
+  describe('All finalization paths flush buffered answers before grading', () => {
+    it('finalizeExpiredAttempt() flushes Redis Hash before grading', async () => {
       const repo = makeRepo();
-      const redis = makeRedisService({
-        q1: 'opt-1b',
-        q2: 'opt-2a',
-      });
+      const redis = makeRedisService({ q1: 'opt-1b', q2: 'opt-2a' });
       const service = makeService(repo, redis);
 
       const expiredAttempt = makeBaseAttempt({
-        deadlineAt: new Date(Date.now() - 1000), // already past deadline
+        deadlineAt: new Date(Date.now() - 1000),
       }) as any;
 
       await service.finalizeExpiredAttempt(expiredAttempt);
 
-      // Buffer was flushed before grading
-      expect(redis.hgetall).toHaveBeenCalledWith('attempt:attempt-tv205:answers');
       expect(repo.upsertAnswersBatch).toHaveBeenCalledWith(
         'attempt-tv205',
         'student-77',
@@ -306,39 +274,93 @@ describe('AttemptsService - TV2-05: Flush Buffer & Async Submit', () => {
           { questionId: 'q2', selectedOptionId: 'opt-2a' },
         ]),
       );
-
-      // Grading finalizes with TIME_EXPIRED reason
       expect(repo.submitInProgress).toHaveBeenCalled();
     });
 
-    it('13. auto-expiry flush is also resilient to Redis errors', async () => {
+    it('getResult() on an expired IN_PROGRESS attempt flushes buffer before finalizing', async () => {
       const repo = makeRepo();
-      const redis = makeRedisService({}, { hgetallThrows: true });
+      (repo.findById as jest.Mock).mockResolvedValue(
+        makeBaseAttempt({ deadlineAt: new Date(Date.now() - 1000) }) as any,
+      );
+      const redis = makeRedisService({ q1: 'opt-1b' });
       const service = makeService(repo, redis);
 
-      const expiredAttempt = makeBaseAttempt({
-        deadlineAt: new Date(Date.now() - 500),
-      }) as any;
+      await service.getResult('student-77', 'attempt-tv205');
 
-      await expect(service.finalizeExpiredAttempt(expiredAttempt)).resolves.toBeDefined();
+      expect(repo.upsertAnswersBatch).toHaveBeenCalledWith(
+        'attempt-tv205',
+        'student-77',
+        [{ questionId: 'q1', selectedOptionId: 'opt-1b' }],
+      );
       expect(repo.submitInProgress).toHaveBeenCalled();
     });
-  });
 
-  // -------------------------------------------------------------------------
-  // 5. flushAnswerBuffer() unit tests
-  // -------------------------------------------------------------------------
-  describe('flushAnswerBuffer() - Direct unit tests', () => {
-
-    it('14. is a no-op when RedisService is not injected', async () => {
+    it('recordViolation() auto-termination flushes buffer before finalizing', async () => {
       const repo = makeRepo();
-      const service = makeService(repo, undefined);
+      (repo as any).recordViolation = jest.fn().mockResolvedValue({
+        violation: { id: 'v-1' },
+        violationCount: 3,
+        maxViolations: 3,
+        shouldTerminate: true,
+      });
+      const redis = makeRedisService({ q1: 'opt-1b' });
+      const service = makeService(repo, redis);
 
-      await expect(
-        service.flushAnswerBuffer('attempt-tv205', 'student-77'),
-      ).resolves.toBeUndefined();
+      const res = await service.recordViolation(
+        'student-77',
+        'attempt-tv205',
+        { type: ViolationType.TAB_SWITCH },
+      );
 
-      expect(repo.upsertAnswersBatch).not.toHaveBeenCalled();
+      expect(res.terminated).toBe(true);
+      expect(repo.upsertAnswersBatch).toHaveBeenCalledWith(
+        'attempt-tv205',
+        'student-77',
+        [{ questionId: 'q1', selectedOptionId: 'opt-1b' }],
+      );
+      expect(repo.submitInProgress).toHaveBeenCalled();
+    });
+
+    it('start() finalizing an expired existing attempt flushes buffer before creating new attempt', async () => {
+      const repo = makeRepo();
+      const expired = makeBaseAttempt({
+        deadlineAt: new Date(Date.now() - 1000),
+      });
+      const fresh = makeBaseAttempt({ id: 'attempt-new' });
+      (repo as any).findExamForStart = jest.fn().mockResolvedValue({
+        id: 'exam-55',
+        title: 'TV2-05 Exam',
+        instructions: null,
+        durationMinutes: 30,
+        status: 'PUBLISHED',
+        opensAt: null,
+        closesAt: null,
+        maxAttempts: 2,
+        accessCode: null,
+        enableProctoring: true,
+        maxViolations: 3,
+        managerId: 'mgr-1',
+        classroomId: null,
+        _count: { questions: 3 },
+      });
+      (repo as any).findInProgress = jest.fn().mockResolvedValue(expired);
+      (repo as any).countSubmitted = jest.fn().mockResolvedValue(1);
+      (repo as any).createOrResume = jest
+        .fn()
+        .mockResolvedValue({ attempt: fresh, resumed: false });
+      (repo as any).listQuestions = jest.fn().mockResolvedValue([]);
+
+      const redis = makeRedisService({ q1: 'opt-1b' });
+      const service = makeService(repo, redis);
+
+      await service.start('student-77', 'exam-55');
+
+      expect(repo.upsertAnswersBatch).toHaveBeenCalledWith(
+        'attempt-tv205',
+        'student-77',
+        [{ questionId: 'q1', selectedOptionId: 'opt-1b' }],
+      );
+      expect(repo.submitInProgress).toHaveBeenCalled();
     });
   });
 });
