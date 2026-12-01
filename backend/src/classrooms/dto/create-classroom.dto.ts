@@ -1,6 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 
 export class CreateClassroomDto {
   @ApiProperty({ example: 'Lớp 10A1', maxLength: 100 })
@@ -23,4 +29,13 @@ export class CreateClassroomDto {
   @IsNotEmpty()
   @MaxLength(50)
   password: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Bật yêu cầu giáo viên duyệt thành viên trước khi vào lớp',
+    default: false,
+  })
+  @IsBoolean()
+  @IsOptional()
+  requireApproval?: boolean;
 }

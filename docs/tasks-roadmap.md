@@ -256,7 +256,7 @@ flowchart TD
 
 | **`TASK-11`** | Giới hạn số lượt thi (`maxAttempts`) & Mã đề | ✅ **Hoàn thành** | Đã nghiệm thu (Backend validate `opensAt`/`closesAt`, `maxAttempts`, `accessCode`, trả về `attemptsUsed`/`remainingAttempts`/`requiresAccessCode`; Frontend cấu hình giới hạn, hiển thị lượt thi còn lại & nhập mã đề vào thi) |
 
-| **`TASK-14`** | Quản lý Lớp học (Classrooms & Members) | ⏳ *Tự làm song song* | Mã lớp 6 ký tự, mật khẩu lớp, duyệt thành viên |
+| **`TASK-14`** | Quản lý Lớp học (Classrooms & Members) | ✅ **Hoàn thành** | Đã nghiệm thu (Mã lớp 6 ký tự, mật khẩu lớp bcrypt, chế độ duyệt thành viên `PENDING`/`APPROVED`/`REJECTED`, cập nhật & đổi mã lớp, giao diện `/classes`) |
 
 | **`TASK-15`** | Giao Đề thi theo Lớp (Assignments & Tasks) | ⏳ *Tự làm song song* | Tab Nhiệm vụ trong Profile, đề thi cô lập theo lớp |
 
