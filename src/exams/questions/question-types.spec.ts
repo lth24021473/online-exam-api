@@ -1,27 +1,38 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { AttemptStatus, ExamStatus, QuestionType, Role } from '@prisma/client';
-import { QuestionsService } from './questions.service';
-import { ExamsService } from '../exams.service';
 import { AttemptsService } from '../../attempts/attempts.service';
 import {
   deserializeBufferedAnswer,
   serializeBufferedAnswer,
-} from '../../attempts/answer-save.worker';
+} from '../../attempts/attempt-answer-buffer.service';
+import { PrismaService } from '../../database/prisma.service';
+import { ExamsService } from '../exams.service';
+import { QuestionsService } from './questions.service';
 
 describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)', () => {
   describe('QuestionsService validation & persistence', () => {
-    const examsService = {
-      findOneOrFail: jest.fn(),
+    const examsService = { findOneOrFail: jest.fn() };
+    const tx = {
+      exam: {
+        findUnique: jest.fn().mockResolvedValue({ updatedAt: new Date() }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      question: {
+        create: jest.fn(),
+        findFirst: jest.fn(),
+        update: jest.fn(),
+      },
+      attemptAnswer: { count: jest.fn().mockResolvedValue(0) },
     };
-    const questionsRepo = {
-      existsByPosition: jest.fn(),
-      create: jest.fn(),
-      findById: jest.fn(),
-      update: jest.fn(),
+    const prisma = {
+      question: {
+        findUnique: jest.fn(),
+      },
+      $transaction: jest.fn((cb: any) => cb(tx)),
     };
     const service = new QuestionsService(
-      questionsRepo as any,
-      examsService as any,
+      prisma as unknown as PrismaService,
+      examsService as unknown as ExamsService,
     );
 
     beforeEach(() => {
@@ -31,11 +42,14 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
         managerId: 'mgr-1',
         status: ExamStatus.DRAFT,
       });
-      questionsRepo.existsByPosition.mockResolvedValue(null);
-      questionsRepo.create.mockImplementation((_examId, data) =>
+      tx.exam.findUnique.mockResolvedValue({ updatedAt: new Date() });
+      tx.exam.updateMany.mockResolvedValue({ count: 1 });
+      tx.attemptAnswer.count.mockResolvedValue(0);
+      prisma.question.findUnique.mockResolvedValue(null);
+      tx.question.create.mockImplementation(({ data }: any) =>
         Promise.resolve({ id: 'q-new', ...data }),
       );
-      questionsRepo.update.mockImplementation((_examId, _id, data) =>
+      tx.question.update.mockImplementation(({ data }: any) =>
         Promise.resolve({ id: 'q-1', ...data }),
       );
     });
@@ -54,18 +68,19 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
         Role.EXAM_MANAGER,
       );
 
-      expect(questionsRepo.create).toHaveBeenCalledWith(
-        'exam-1',
+      expect(tx.question.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: QuestionType.MULTIPLE_CHOICE,
-          options: {
-            create: [
-              { content: '2', position: 0, isCorrect: true },
-              { content: '3', position: 1, isCorrect: true },
-              { content: '4', position: 2, isCorrect: false },
-              { content: '5', position: 3, isCorrect: true },
-            ],
-          },
+          data: expect.objectContaining({
+            type: QuestionType.MULTIPLE_CHOICE,
+            options: {
+              create: [
+                { content: '2', position: 0, isCorrect: true },
+                { content: '3', position: 1, isCorrect: true },
+                { content: '4', position: 2, isCorrect: false },
+                { content: '5', position: 3, isCorrect: true },
+              ],
+            },
+          }),
         }),
       );
     });
@@ -84,16 +99,17 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
         Role.EXAM_MANAGER,
       );
 
-      expect(questionsRepo.create).toHaveBeenCalledWith(
-        'exam-1',
+      expect(tx.question.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: QuestionType.TRUE_FALSE,
-          options: {
-            create: [
-              { content: 'Đúng', position: 0, isCorrect: true },
-              { content: 'Sai', position: 1, isCorrect: false },
-            ],
-          },
+          data: expect.objectContaining({
+            type: QuestionType.TRUE_FALSE,
+            options: {
+              create: [
+                { content: 'Đúng', position: 0, isCorrect: true },
+                { content: 'Sai', position: 1, isCorrect: false },
+              ],
+            },
+          }),
         }),
       );
     });
@@ -135,7 +151,7 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
     });
 
     it('allows updating a SINGLE_CHOICE question to MULTIPLE_CHOICE', async () => {
-      questionsRepo.findById.mockResolvedValue({
+      const existing = {
         id: 'q-1',
         examId: 'exam-1',
         type: QuestionType.SINGLE_CHOICE,
@@ -146,45 +162,61 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
           { id: 'o2', content: 'B', position: 1, isCorrect: false },
           { id: 'o3', content: 'C', position: 2, isCorrect: false },
         ],
-      });
+      };
+      prisma.question.findUnique.mockResolvedValue(existing);
+      tx.question.findFirst.mockResolvedValue(existing);
 
       await service.update('exam-1', 'q-1', 'mgr-1', {
         type: QuestionType.MULTIPLE_CHOICE,
         correctOptionIndices: [0, 2],
       });
 
-      expect(questionsRepo.update).toHaveBeenCalledWith(
-        'exam-1',
-        'q-1',
+      expect(tx.question.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: QuestionType.MULTIPLE_CHOICE,
-          options: {
-            deleteMany: {},
-            create: [
-              { content: 'A', position: 0, isCorrect: true },
-              { content: 'B', position: 1, isCorrect: false },
-              { content: 'C', position: 2, isCorrect: true },
-            ],
-          },
+          where: { id: 'q-1' },
+          data: expect.objectContaining({
+            type: QuestionType.MULTIPLE_CHOICE,
+            options: {
+              deleteMany: {},
+              create: [
+                { content: 'A', position: 0, isCorrect: true },
+                { content: 'B', position: 1, isCorrect: false },
+                { content: 'C', position: 2, isCorrect: true },
+              ],
+            },
+          }),
         }),
       );
     });
   });
 
   describe('ExamsService.publish with mixed question types', () => {
-    const examsRepo = {
-      findById: jest.fn(),
-      publish: jest.fn(),
+    let draftExam: any;
+    const tx: any = {
+      exam: {
+        findUnique: jest.fn(),
+        updateMany: jest.fn(),
+        update: jest.fn(),
+      },
+      question: {
+        findMany: jest.fn(),
+      },
     };
-    const examsService = new ExamsService(examsRepo as any);
+    const prisma: any = {
+      exam: { findUnique: jest.fn() },
+      $transaction: jest.fn((cb: any) => cb(tx)),
+    };
+    const examsService = new ExamsService(prisma as PrismaService);
 
     beforeEach(() => {
       jest.clearAllMocks();
-      examsRepo.publish.mockResolvedValue({ id: 'exam-1', status: ExamStatus.PUBLISHED });
+      tx.exam.findUnique.mockResolvedValue({ updatedAt: new Date() });
+      tx.exam.updateMany.mockResolvedValue({ count: 1 });
+      tx.exam.update.mockResolvedValue({ id: 'exam-1', status: ExamStatus.PUBLISHED });
     });
 
     it('publishes an exam containing SINGLE_CHOICE, TRUE_FALSE, and MULTIPLE_CHOICE questions', async () => {
-      examsRepo.findById.mockResolvedValue({
+      draftExam = {
         id: 'exam-1',
         managerId: 'mgr-1',
         status: ExamStatus.DRAFT,
@@ -218,7 +250,9 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
             ],
           },
         ],
-      });
+      };
+      prisma.exam.findUnique.mockResolvedValue(draftExam);
+      tx.question.findMany.mockResolvedValue(draftExam.questions);
 
       await expect(
         examsService.publish('exam-1', 'mgr-1', Role.EXAM_MANAGER),
@@ -226,7 +260,7 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
     });
 
     it('rejects publishing when a TRUE_FALSE question has 3 options', async () => {
-      examsRepo.findById.mockResolvedValue({
+      draftExam = {
         id: 'exam-1',
         managerId: 'mgr-1',
         status: ExamStatus.DRAFT,
@@ -242,7 +276,8 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
             ],
           },
         ],
-      });
+      };
+      prisma.exam.findUnique.mockResolvedValue(draftExam);
 
       await expect(
         examsService.publish('exam-1', 'mgr-1', Role.EXAM_MANAGER),
@@ -286,7 +321,6 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
 
       const attemptsService = new AttemptsService(repo as any);
 
-      // 1. MULTIPLE_CHOICE accepts [0, 2]
       repo.findQuestionInExam.mockResolvedValue({
         id: 'q-multi',
         type: QuestionType.MULTIPLE_CHOICE,
@@ -309,7 +343,6 @@ describe('TASK-09: Question Types (SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE)',
       );
       expect(saved.selectedOptionIndices).toEqual([0, 2]);
 
-      // 2. SINGLE_CHOICE rejects [0, 1]
       repo.findQuestionInExam.mockResolvedValue({
         id: 'q-single',
         type: QuestionType.SINGLE_CHOICE,

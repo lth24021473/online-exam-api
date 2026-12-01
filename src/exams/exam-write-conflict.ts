@@ -13,7 +13,7 @@ export async function lockExamStatus(
     select: { updatedAt: true },
   });
   const updatedAt = new Date(
-    Math.max(Date.now(), (exam?.updatedAt.getTime() ?? 0) + 1),
+    Math.max(Date.now(), (exam?.updatedAt?.getTime?.() ?? 0) + 1),
   );
   const result = await tx.exam.updateMany({
     where: { id, status },

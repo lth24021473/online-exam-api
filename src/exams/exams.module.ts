@@ -1,16 +1,20 @@
-import { Module } from '@nestjs/common';
-import { PrismaModule } from '../database/prisma.module';
+import { Module, forwardRef } from '@nestjs/common';
 import { AuthSecurityModule } from '../auth/auth-security.module';
+import { ClassroomsModule } from '../classrooms/classrooms.module';
+import { PrismaModule } from '../database/prisma.module';
+import { ExamCacheService } from './exam-cache.service';
 import { ExamsController } from './exams.controller';
 import { ExamsService } from './exams.service';
-import { ExamsRepository } from './exams.repository';
-import { ExamCacheService } from './exam-cache.service';
 import { ExamLeaderboardService } from './materialized-views/exam-leaderboard.service';
 
 @Module({
-  imports: [PrismaModule, AuthSecurityModule],
+  imports: [
+    PrismaModule,
+    AuthSecurityModule,
+    forwardRef(() => ClassroomsModule),
+  ],
   controllers: [ExamsController],
-  providers: [ExamsService, ExamsRepository, ExamCacheService, ExamLeaderboardService],
-  exports: [ExamsService, ExamsRepository, ExamCacheService, ExamLeaderboardService],
+  providers: [ExamsService, ExamCacheService, ExamLeaderboardService],
+  exports: [ExamsService, ExamCacheService, ExamLeaderboardService],
 })
 export class ExamsModule {}

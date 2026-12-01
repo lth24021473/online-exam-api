@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AttemptStatus, ExamStatus, Role } from '@prisma/client';
 import { AttemptsService } from './attempts.service';
 import { AttemptsRepository } from './attempts.repository';
-import { ShuffledMapping } from './shuffling';
+import { ShuffledMapping } from './attempt-paper';
 
 describe('AttemptsService - Question & Option Shuffling (Anti-cheat)', () => {
   let service: AttemptsService;

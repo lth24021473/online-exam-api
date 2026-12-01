@@ -191,6 +191,7 @@ class InMemoryAttemptsRepository {
       startedAt: new Date(),
       submittedAt: null,
       cancelledAt: null,
+      shuffledMapping: null,
       answerVersion: 0,
       score: null,
       correctCount: null,

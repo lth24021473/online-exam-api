@@ -6,7 +6,7 @@ import {
 import { AttemptStatus, ExamStatus, Prisma, Role, ViolationType } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { retryWithWriteConflict } from '../database/mongo-conflict-retry';
-import { generateShuffledMapping } from './shuffling';
+import { generateShuffledMapping } from './attempt-paper';
 
 const examInfo = { select: { id: true, title: true, enableProctoring: true, maxViolations: true, managerId: true } } as const;
 
@@ -79,17 +79,6 @@ export class AttemptsRepository {
     });
   }
 
-  async isClassroomMember(classroomId: string, userId: string): Promise<boolean> {
-    const member = await this.prisma.classroomMember.findUnique({
-      where: {
-        classroomId_userId: {
-          classroomId,
-          userId,
-        },
-      },
-    });
-    return !!member;
-  }
 
   async isUserAdmin(userId: string): Promise<boolean> {
     const user = await this.prisma.user.findUnique({
@@ -305,61 +294,8 @@ export class AttemptsRepository {
   }
 
   /**
-   * Persists a buffered answer from Redis to MongoDB.
+   * Batch upserts buffered answers in a single MongoDB transaction (Write-Behind Load Leveling).
    * Tolerates jobs executed right as or after the deadline as long as the attempt is still IN_PROGRESS (not finalized).
-   */
-  upsertAnswerFromBuffer(
-    attemptId: string,
-    userId: string,
-    questionId: string,
-    selectedOptionId: string,
-    selectedOptionIds?: string[],
-  ) {
-    const multiField =
-      selectedOptionIds && selectedOptionIds.length > 0
-        ? { selectedOptionIds }
-        : {};
-    return this.withWriteConflictRetry(() =>
-      this.prisma.$transaction(async (tx) => {
-        const attempt = await tx.attempt.findFirst({
-          where: { id: attemptId, userId },
-          select: { id: true, status: true },
-        });
-
-        if (!attempt) {
-          throw new NotFoundException('Attempt not found');
-        }
-
-        if (attempt.status !== AttemptStatus.IN_PROGRESS) {
-          throw new ConflictException('Attempt is no longer active');
-        }
-
-        await tx.attempt.updateMany({
-          where: {
-            id: attemptId,
-            userId,
-            status: AttemptStatus.IN_PROGRESS,
-          },
-          data: { answerVersion: { increment: 1 } },
-        });
-
-        return tx.attemptAnswer.upsert({
-          where: { attemptId_questionId: { attemptId, questionId } },
-          create: {
-            attemptId,
-            questionId,
-            selectedOptionId,
-            ...multiField,
-          },
-          update: { selectedOptionId, ...multiField },
-          select: gradingAnswerSelect,
-        });
-      }),
-    );
-  }
-
-  /**
-   * Batch upserts multiple answers in a single MongoDB transaction (Write-Behind Load Leveling).
    */
   upsertAnswersBatch(
     attemptId: string,

@@ -8,15 +8,19 @@ jest.mock('@nestjs/common', () => ({
   },
   BadRequestException: class extends Error {},
   ConflictException: class extends Error {},
+  ForbiddenException: class extends Error {},
   NotFoundException: class extends Error {},
+  Optional: () => () => {},
+  Inject: () => () => {},
+  forwardRef: (fn: () => unknown) => fn,
 }));
 
-import { ExamsRepository } from './exams.repository';
+import { ExamsService } from './exams.service';
 import { ExamLeaderboardService } from './materialized-views/exam-leaderboard.service';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
 
 describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
-  let repository: ExamsRepository;
+  let examsService: ExamsService;
   let leaderboardService: ExamLeaderboardService;
   let mockPrisma: any;
 
@@ -38,12 +42,15 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
         count: jest.fn(),
         aggregate: jest.fn(),
       },
+      exam: {
+        findUnique: jest.fn().mockResolvedValue({ id: examId, title: 'Exam', status: 'PUBLISHED', durationMinutes: 30, enableProctoring: true, maxViolations: 3, managerId: 'mgr-1', questions: [] }),
+      },
       user: {
         findUnique: jest.fn(),
       },
     };
 
-    repository = new ExamsRepository(mockPrisma as any);
+    examsService = new ExamsService(mockPrisma as any);
     leaderboardService = new ExamLeaderboardService(mockPrisma as any);
   });
 
@@ -57,7 +64,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(0);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      await repository.listResults(examId, { page: 1, limit: 10 });
+      await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, { page: 1, limit: 10 });
 
       expect(mockPrisma.examLeaderboard.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -94,7 +101,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(2);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      const result = await repository.listResults(examId, { page: 1, limit: 10 });
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, { page: 1, limit: 10 });
 
       expect(result.items).toHaveLength(2);
       // Alice has shorter duration -> Rank 1
@@ -138,7 +145,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(2);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      const result = await repository.listResults(examId, { page: 1, limit: 10 });
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, { page: 1, limit: 10 });
 
       expect(result.items[0].userId).toBe('user-charlie');
       expect(result.items[0].rank).toBe(1);
@@ -187,7 +194,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(3);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      const result = await repository.listResults(examId, { page: 1, limit: 10 });
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, { page: 1, limit: 10 });
 
       expect(result.items).toHaveLength(3);
       expect(result.items[0].rank).toBe(1);
@@ -360,7 +367,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
       const query: ExamResultsQueryDto = { page: 1, limit: 10 };
-      const result = await repository.listResults(examId, query);
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, query);
 
       expect(mockPrisma.examLeaderboard.findMany).toHaveBeenCalledWith({
         where: { examId },
@@ -397,7 +404,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
       const query: ExamResultsQueryDto = { page: 2, limit: 10 };
-      const result = await repository.listResults(examId, query);
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, query);
 
       expect(mockPrisma.examLeaderboard.findMany).toHaveBeenCalledWith({
         where: { examId },
@@ -434,7 +441,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
       const query: ExamResultsQueryDto = { page: 3, limit: 5 };
-      const result = await repository.listResults(examId, query);
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, query);
 
       // skip = (3 - 1) * 5 = 10, take = 5
       expect(mockPrisma.examLeaderboard.findMany).toHaveBeenCalledWith({
@@ -454,7 +461,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(0);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      const result = await repository.listResults(examId, {} as ExamResultsQueryDto);
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, {} as ExamResultsQueryDto);
 
       expect(mockPrisma.examLeaderboard.findMany).toHaveBeenCalledWith({
         where: { examId },
@@ -472,7 +479,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(50);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      await repository.listResults(examId, { skip: 30, take: 15 } as any);
+      await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, { skip: 30, take: 15 } as any);
 
       expect(mockPrisma.examLeaderboard.findMany).toHaveBeenCalledWith({
         where: { examId },
@@ -508,7 +515,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
       mockPrisma.examLeaderboard.count.mockResolvedValue(0);
       mockPrisma.examSummaryStats.findUnique.mockResolvedValue(null);
 
-      const result = await repository.listResults(examId, { page: 1, limit: 10 });
+      const result = await examsService.results(examId, 'mgr-1', 'EXAM_MANAGER' as any, { page: 1, limit: 10 });
 
       expect(result.stats).toEqual({
         totalAttempts: 0,

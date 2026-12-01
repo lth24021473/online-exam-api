@@ -1,9 +1,12 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ExamStatus, Role } from '@prisma/client';
 import { ClassroomsController } from './classrooms.controller';
-import { ClassroomsService } from './classrooms.service';
+import {
+  ClassroomsService,
+  PUBLIC_CLASSROOM_SELECT,
+} from './classrooms.service';
 import { ExamsService } from '../exams/exams.service';
-import { ExamsRepository } from '../exams/exams.repository';
+import { PrismaService } from '../database/prisma.service';
 import { AttemptsService } from '../attempts/attempts.service';
 import { AttemptsRepository } from '../attempts/attempts.repository';
 import { ParseObjectIdPipe } from '../attempts/parse-object-id.pipe';
@@ -11,136 +14,107 @@ import { ParseObjectIdPipe } from '../attempts/parse-object-id.pipe';
 type MockType<T> = { [P in keyof T]?: jest.Mock };
 
 describe('Classrooms & Exam Scope Isolation', () => {
-  describe('Exam Scope Filtering in ExamsRepository / ExamsService', () => {
+  describe('Exam Scope Filtering in ExamsService', () => {
     let examsService: ExamsService;
-    let mockExamsRepo: MockType<ExamsRepository>;
+    let mockPrisma: any;
+    let mockClassrooms: { isMember: jest.Mock; findOwner: jest.Mock };
 
     beforeEach(() => {
-      mockExamsRepo = {
-        findAll: jest.fn(),
-        findManyByManager: jest.fn(),
-        findManyPublished: jest.fn(),
-        findByClassroom: jest.fn(),
-        findById: jest.fn(),
-        create: jest.fn(),
-        findClassroomById: jest.fn(),
-        isClassroomMember: jest.fn(),
+      mockPrisma = {
+        exam: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findUnique: jest.fn(),
+          create: jest.fn(),
+        },
+        attempt: { findMany: jest.fn().mockResolvedValue([]) },
       };
-      examsService = new ExamsService(mockExamsRepo as any, {} as any);
+      mockClassrooms = {
+        isMember: jest.fn(),
+        findOwner: jest.fn(),
+      };
+      examsService = new ExamsService(
+        mockPrisma as PrismaService,
+        undefined,
+        mockClassrooms as unknown as ClassroomsService,
+      );
     });
 
     it('hides class exams from student GET /exams (only returns public published exams)', async () => {
       const publicExam = { id: 'exam-pub', title: 'Public Exam', status: ExamStatus.PUBLISHED, classroomId: null };
-      mockExamsRepo.findManyPublished!.mockResolvedValue([publicExam] as any);
+      mockPrisma.exam.findMany.mockResolvedValue([publicExam]);
 
       const result = await examsService.findAll('student-1', Role.STUDENT);
 
-      expect(mockExamsRepo.findManyPublished).toHaveBeenCalled();
-      expect(result).toEqual([publicExam]);
+      expect(mockPrisma.exam.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { status: ExamStatus.PUBLISHED, OR: [{ classroomId: null }, { classroomId: { isSet: false } }] },
+      }));
+      expect(result[0]).toMatchObject({ id: 'exam-pub', title: 'Public Exam' });
     });
 
     it('hides class exams from manager GET /exams (only returns public manager exams)', async () => {
       const managerPublicExam = { id: 'exam-mgr-pub', title: 'Mgr Exam', managerId: 'mgr-1', classroomId: null };
-      mockExamsRepo.findManyByManager!.mockResolvedValue([managerPublicExam] as any);
+      mockPrisma.exam.findMany.mockResolvedValue([managerPublicExam]);
 
       const result = await examsService.findAll('mgr-1', Role.EXAM_MANAGER);
 
-      expect(mockExamsRepo.findManyByManager).toHaveBeenCalledWith('mgr-1');
+      expect(mockPrisma.exam.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { managerId: 'mgr-1', OR: [{ classroomId: null }, { classroomId: { isSet: false } }] },
+      }));
       expect(result).toEqual([managerPublicExam]);
     });
 
     it('returns class exams only via findByClassroom', async () => {
       const classExam = { id: 'exam-class-1', title: 'Class 10A1 Exam', classroomId: 'class-1' };
-      mockExamsRepo.findByClassroom!.mockResolvedValue([classExam] as any);
+      mockPrisma.exam.findMany.mockResolvedValue([classExam]);
 
       const result = await examsService.findByClassroom('class-1', Role.STUDENT);
 
-      expect(mockExamsRepo.findByClassroom).toHaveBeenCalledWith('class-1', Role.STUDENT);
-      expect(result).toEqual([classExam]);
+      expect(mockPrisma.exam.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { classroomId: 'class-1', status: ExamStatus.PUBLISHED },
+      }));
+      expect(result[0]).toMatchObject({ id: 'exam-class-1', title: 'Class 10A1 Exam' });
     });
 
     it('throws ForbiddenException when manager creates exam for classroom they do not own', async () => {
-      mockExamsRepo.findClassroomById!.mockResolvedValue({
-        id: 'class-1',
-        managerId: 'other-manager',
-      } as any);
+      mockClassrooms.findOwner.mockResolvedValue({ id: 'class-1', managerId: 'other-manager' });
 
       await expect(
-        examsService.create('mgr-1', {
-          title: 'Unauthorized Exam',
-          durationMinutes: 45,
-          classroomId: 'class-1',
-        }),
-      ).rejects.toThrow(
-        new ForbiddenException('Bạn không quản lý lớp học này'),
-      );
-      expect(mockExamsRepo.create).not.toHaveBeenCalled();
+        examsService.create('mgr-1', { title: 'Unauthorized Exam', durationMinutes: 45, classroomId: 'class-1' }),
+      ).rejects.toThrow(new ForbiddenException('Bạn không quản lý lớp học này'));
+      expect(mockPrisma.exam.create).not.toHaveBeenCalled();
     });
 
     it('allows manager who owns classroom to create class exam', async () => {
-      mockExamsRepo.findClassroomById!.mockResolvedValue({
-        id: 'class-1',
-        managerId: 'mgr-1',
-      } as any);
-      mockExamsRepo.create!.mockResolvedValue({
-        id: 'exam-new',
-        title: 'Math Test',
-        classroomId: 'class-1',
-      } as any);
+      mockClassrooms.findOwner.mockResolvedValue({ id: 'class-1', managerId: 'mgr-1' });
+      mockPrisma.exam.create.mockResolvedValue({ id: 'exam-new', title: 'Math Test', classroomId: 'class-1' });
 
-      const result = await examsService.create('mgr-1', {
-        title: 'Math Test',
-        durationMinutes: 45,
-        classroomId: 'class-1',
+      const result = await examsService.create('mgr-1', { title: 'Math Test', durationMinutes: 45, classroomId: 'class-1' });
+
+      expect(mockClassrooms.findOwner).toHaveBeenCalledWith('class-1');
+      expect(mockPrisma.exam.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ title: 'Math Test', classroom: { connect: { id: 'class-1' } } }),
       });
-
-      expect(mockExamsRepo.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: 'Math Test',
-          classroom: { connect: { id: 'class-1' } },
-        }),
-      );
       expect(result.id).toBe('exam-new');
     });
 
     it('blocks non-member student from viewing class exam detail (403 Forbidden)', async () => {
-      mockExamsRepo.findById!.mockResolvedValue({
-        id: 'exam-class-1',
-        title: 'Class Exam',
-        managerId: 'mgr-1',
-        status: ExamStatus.PUBLISHED,
-        classroomId: 'class-1',
-        questions: [],
-      } as any);
-      mockExamsRepo.isClassroomMember!.mockResolvedValue(false);
+      mockPrisma.exam.findUnique.mockResolvedValue({
+        id: 'exam-class-1', title: 'Class Exam', managerId: 'mgr-1', status: ExamStatus.PUBLISHED, classroomId: 'class-1', questions: [],
+      });
+      mockClassrooms.isMember.mockResolvedValue(false);
 
       await expect(
         examsService.findOne('exam-class-1', 'non-member-student', Role.STUDENT),
-      ).rejects.toThrow(
-        new ForbiddenException('Đề thi này chỉ dành cho học sinh trong lớp'),
-      );
+      ).rejects.toThrow(new ForbiddenException('Đề thi này chỉ dành cho học sinh trong lớp'));
+      expect(mockClassrooms.isMember).toHaveBeenCalledWith('class-1', 'non-member-student');
     });
 
     it('allows member student to view class exam detail and strips correct options', async () => {
-      mockExamsRepo.findById!.mockResolvedValue({
-        id: 'exam-class-1',
-        title: 'Class Exam',
-        managerId: 'mgr-1',
-        status: ExamStatus.PUBLISHED,
-        classroomId: 'class-1',
-        questions: [
-          {
-            id: 'q1',
-            content: '1 + 1 = ?',
-            position: 1,
-            options: [
-              { id: 'opt1', content: '2', position: 0, isCorrect: true },
-              { id: 'opt2', content: '3', position: 1, isCorrect: false },
-            ],
-          },
-        ],
-      } as any);
-      mockExamsRepo.isClassroomMember!.mockResolvedValue(true);
+      mockPrisma.exam.findUnique.mockResolvedValue({
+        id: 'exam-class-1', title: 'Class Exam', managerId: 'mgr-1', status: ExamStatus.PUBLISHED, classroomId: 'class-1',
+        questions: [{ id: 'q1', content: '1 + 1 = ?', position: 1, options: [{ id: 'opt1', content: '2', position: 0, isCorrect: true }, { id: 'opt2', content: '3', position: 1, isCorrect: false }] }],
+      });
+      mockClassrooms.isMember.mockResolvedValue(true);
 
       const exam = await examsService.findOne('exam-class-1', 'member-student', Role.STUDENT);
 
@@ -152,11 +126,11 @@ describe('Classrooms & Exam Scope Isolation', () => {
   describe('AttemptsService Class Exam Scope Isolation', () => {
     let attemptsService: AttemptsService;
     let mockAttemptsRepo: MockType<AttemptsRepository>;
+    let mockClassrooms: { isMember: jest.Mock };
 
     beforeEach(() => {
       mockAttemptsRepo = {
         findExamForStart: jest.fn(),
-        isClassroomMember: jest.fn(),
         isUserAdmin: jest.fn(),
         findInProgress: jest.fn(),
         countSubmitted: jest.fn(),
@@ -164,7 +138,17 @@ describe('Classrooms & Exam Scope Isolation', () => {
         listQuestions: jest.fn().mockResolvedValue([]),
         listAnswers: jest.fn().mockResolvedValue([]),
       };
-      attemptsService = new AttemptsService(mockAttemptsRepo as any);
+      mockClassrooms = {
+        isMember: jest.fn(),
+      };
+      attemptsService = new AttemptsService(
+        mockAttemptsRepo as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        mockClassrooms as unknown as ClassroomsService,
+      );
     });
 
     it('blocks non-member student from attempting class exam (403 Forbidden)', async () => {
@@ -180,7 +164,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
         classroomId: 'class-1',
         _count: { questions: 10 },
       } as any);
-      mockAttemptsRepo.isClassroomMember!.mockResolvedValue(false);
+      mockClassrooms.isMember.mockResolvedValue(false);
       mockAttemptsRepo.isUserAdmin!.mockResolvedValue(false);
 
       await expect(
@@ -188,6 +172,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
       ).rejects.toThrow(
         new ForbiddenException('Đề thi này chỉ dành cho học sinh trong lớp'),
       );
+      expect(mockClassrooms.isMember).toHaveBeenCalledWith('class-1', 'non-member-student');
     });
 
     it('allows member student to attempt class exam', async () => {
@@ -204,7 +189,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
         classroomId: 'class-1',
         _count: { questions: 10 },
       } as any);
-      mockAttemptsRepo.isClassroomMember!.mockResolvedValue(true);
+      mockClassrooms.isMember.mockResolvedValue(true);
       mockAttemptsRepo.findInProgress!.mockResolvedValue(null);
       mockAttemptsRepo.countSubmitted!.mockResolvedValue(0);
       mockAttemptsRepo.createOrResume!.mockResolvedValue({
@@ -251,12 +236,15 @@ describe('Classrooms & Exam Scope Isolation', () => {
       );
     });
 
-    it('strips password when student calls GET /classrooms/:id', async () => {
+    it('never exposes password in PUBLIC_CLASSROOM_SELECT used by ClassroomsService', () => {
+      expect(PUBLIC_CLASSROOM_SELECT).not.toHaveProperty('password');
+    });
+
+    it('delegates GET /classrooms/:id to classroomsService.assertAccess', async () => {
       mockClassroomsService.assertAccess!.mockResolvedValue({
         id: '507f1f77bcf86cd799439011',
         name: 'Lop 10A1',
         code: 'ABC234',
-        password: 'secret_password_123',
         managerId: '507f1f77bcf86cd799439012',
       } as any);
 
@@ -271,70 +259,15 @@ describe('Classrooms & Exam Scope Isolation', () => {
         '507f1f77bcf86cd799439013',
         Role.STUDENT,
       );
-      expect(result.password).toBeUndefined();
+      expect(result).not.toHaveProperty('password');
       expect(result.name).toBe('Lop 10A1');
     });
 
-    it('retains password when owner manager calls GET /classrooms/:id', async () => {
-      mockClassroomsService.assertAccess!.mockResolvedValue({
-        id: '507f1f77bcf86cd799439011',
-        name: 'Lop 10A1',
-        code: 'ABC234',
-        password: 'secret_password_123',
-        managerId: '507f1f77bcf86cd799439012',
-      } as any);
-
-      const req = {
-        user: { id: '507f1f77bcf86cd799439012', role: Role.EXAM_MANAGER },
-      } as any;
-
-      const result = await controller.findOne('507f1f77bcf86cd799439011', req);
-
-      expect(result.password).toBe('secret_password_123');
-    });
-
-    it('strips password when non-owner manager calls GET /classrooms/:id', async () => {
-      mockClassroomsService.assertAccess!.mockResolvedValue({
-        id: '507f1f77bcf86cd799439011',
-        name: 'Lop 10A1',
-        code: 'ABC234',
-        password: 'secret_password_123',
-        managerId: '507f1f77bcf86cd799439012',
-      } as any);
-
-      const req = {
-        user: { id: '507f1f77bcf86cd799439099', role: Role.EXAM_MANAGER },
-      } as any;
-
-      const result = await controller.findOne('507f1f77bcf86cd799439011', req);
-
-      expect(result.password).toBeUndefined();
-    });
-
-    it('retains password when admin calls GET /classrooms/:id', async () => {
-      mockClassroomsService.assertAccess!.mockResolvedValue({
-        id: '507f1f77bcf86cd799439011',
-        name: 'Lop 10A1',
-        code: 'ABC234',
-        password: 'secret_password_123',
-        managerId: '507f1f77bcf86cd799439012',
-      } as any);
-
-      const req = {
-        user: { id: '507f1f77bcf86cd799439088', role: Role.ADMIN },
-      } as any;
-
-      const result = await controller.findOne('507f1f77bcf86cd799439011', req);
-
-      expect(result.password).toBe('secret_password_123');
-    });
-
-    it('strips password from all classrooms in GET /classrooms/joined', async () => {
+    it('delegates GET /classrooms/joined to classroomsService.findJoined', async () => {
       mockClassroomsService.findJoined!.mockResolvedValue([
         {
           id: '507f1f77bcf86cd799439011',
           name: 'Lop 10A1',
-          password: 'leaked_password',
         },
       ] as any);
 
@@ -344,15 +277,17 @@ describe('Classrooms & Exam Scope Isolation', () => {
 
       const result = await controller.findJoined(req);
 
-      expect(result[0].password).toBeUndefined();
+      expect(mockClassroomsService.findJoined).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439013',
+      );
+      expect(result[0]).not.toHaveProperty('password');
       expect(result[0].name).toBe('Lop 10A1');
     });
 
-    it('strips password from returned classroom on POST /classrooms/join', async () => {
+    it('delegates POST /classrooms/join to classroomsService.join', async () => {
       mockClassroomsService.join!.mockResolvedValue({
         id: '507f1f77bcf86cd799439011',
         name: 'Lop 10A1',
-        password: 'leaked_password',
       } as any);
 
       const req = {
@@ -361,7 +296,11 @@ describe('Classrooms & Exam Scope Isolation', () => {
 
       const result = await controller.join(req, { code: 'ABC234', password: '123' });
 
-      expect(result.password).toBeUndefined();
+      expect(mockClassroomsService.join).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439013',
+        { code: 'ABC234', password: '123' },
+      );
+      expect(result).not.toHaveProperty('password');
       expect(result.name).toBe('Lop 10A1');
     });
 
