@@ -12,8 +12,10 @@ export function configureApp(
   app.use(express.urlencoded({ limit: '100kb', extended: true }));
 
   const origins = process.env.CORS_ORIGINS
-    ? process.env.CORS_ORIGINS.split(',').map((o) => o.trim())
-    : ['http://localhost:5173'];
+    ? process.env.CORS_ORIGINS.split(',')
+        .map((o) => o.trim())
+        .filter(Boolean)
+    : ['http://localhost:5173', 'http://127.0.0.1:5173'];
   app.enableCors({
     origin: origins,
     credentials: true,
