@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 async function main() {
-  const repositories = ['lth24021473/online-exam-api', 'lth24021473/online-exam-front'];
+  const repositories = ['lth24021473/online-exam-api'];
   const results = [];
   for (const repository of repositories) {
     const response = await fetch(`https://api.github.com/repos/${repository}`, {

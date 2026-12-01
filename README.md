@@ -7,21 +7,34 @@ Frontend hỗ trợ ba quyền `STUDENT`, `EXAM_MANAGER`, `ADMIN`; quản lý t�
 
 JWT được kiểm tra với tài khoản hiện tại ở mọi API cần đăng nhập. Đổi quyền tăng `User.authVersion` và vô hiệu hóa mọi token cũ; xóa tài khoản khiến token trả `401`. Gán lại quyền hiện tại không vô hiệu hóa phiên. Tài khoản và token cũ chưa có phiên bản được xem là phiên bản `0`; trường còn thiếu được khởi tạo khi đổi quyền. Sau khi lấy schema mới, chạy `npm run prisma:generate` và build lại backend. Xóa tài khoản còn sở hữu đề thi hoặc lượt làm bài trả `409` để giữ dữ liệu liên quan.
 
+## Cấu trúc thư mục
+
+Dự án nằm trong một repository duy nhất với hai thư mục con ngang hàng:
+
+- `backend/` — REST API NestJS + TypeScript + Prisma + MongoDB (`online-exam-api`)
+- `frontend/` — Giao diện React + Vite + TypeScript (`online-exam-frontend`)
+- `docker-compose.yml` — Khởi chạy `api`, `mongo` (replica set `rs0`) và `redis`
+
 ## Chạy backend và frontend
 
-Tạo `.env` từ `.env.example`, đặt `JWT_SECRET` riêng và MongoDB có replica set. Không đưa `.env` lên Git. MongoDB trong Compose dùng replica set `rs0` và giữ dữ liệu trong volume hiện có.
+Tạo `backend/.env` từ `backend/.env.example`, đặt `JWT_SECRET` riêng và MongoDB có replica set. Không đưa `.env` lên Git. MongoDB trong Compose dùng replica set `rs0` và giữ dữ liệu trong volume hiện có.
 
 ```sh
-npm ci
+npm run install:all
 npm run prisma:generate
 npm run build
 docker compose up -d --build
 ```
 
-API: `http://localhost:3000/api/v1`. Swagger: `http://localhost:3000/docs`.
-Để đồng bộ collection/index sau khi cập nhật schema, dùng `docker compose exec api npx prisma db push --skip-generate` trên database dự định dùng; nếu còn dữ liệu schema cũ, sao lưu và chạy script `prisma:migrate-options` theo hướng dẫn script trước.
+Để chạy phát triển local trực tiếp (không qua Docker cho API/UI):
 
-Trong thư mục frontend riêng `D:/online-exam-front`, cấu hình `VITE_API_URL=http://localhost:3000/api/v1`, rồi `npm ci` và `npm run dev`. Mở `http://localhost:5173`. Mã frontend không nằm trong backend.
+```sh
+npm run dev:backend   # http://localhost:3000/api/v1 (Swagger: http://localhost:3000/docs)
+npm run dev:frontend  # http://localhost:5173 (proxy /api -> http://localhost:3000)
+```
+
+Cấu hình mặc định trong `frontend/.env` dùng `VITE_API_BASE_URL=/api/v1` và `VITE_API_PROXY_TARGET=http://localhost:3000`; `backend/.env` cho phép `CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173` và `FRONTEND_URL=http://localhost:5173`.
+Để đồng bộ collection/index sau khi cập nhật schema, dùng `docker compose exec api npx prisma db push --skip-generate` trên database dự định dùng; nếu còn dữ liệu schema cũ, sao lưu và chạy script `npm --prefix backend run prisma:migrate-options` theo hướng dẫn script trước.
 
 ## Auth, phân quyền và ADMIN
 
@@ -89,12 +102,12 @@ Frontend có các trang `/manage/exams`, `/manage/exams/:examId` và `/manage/ex
 
 API start/resume, lưu/đổi đáp án, submit idempotent, cancel, kết quả và lịch sử đều yêu cầu STUDENT và đúng chủ bài làm. Điểm theo thang 10 được chấm ở backend. Giao dịch và retry có backoff bảo vệ lưu đáp án/nộp bài đồng thời; bắt đầu đồng thời chỉ tạo một lượt đang làm cho học sinh/đề. Hết giờ chấm theo đáp án backend đã lưu và không kéo dài deadline khi reload.
 
-Frontend hiển thị đồng hồ từ `deadlineAt`, trạng thái lưu/lỗi/thử lại, giữ đáp án chờ khi mất mạng, tiếp tục sau reload, xác nhận nộp/hủy và lịch sử CANCELLED. Xem README frontend để chạy `test:e2e:real`, `test:e2e:admin-real` và `test:e2e:manager-real` trên Docker API/MongoDB hiện có.
+Frontend hiển thị đồng hồ từ `deadlineAt`, trạng thái lưu/lỗi/thử lại, giữ đáp án chờ khi mất mạng, tiếp tục sau reload, xác nhận nộp/hủy và lịch sử CANCELLED.
 
 ## Baseline pha 1 và GitHub public
 
-Xem [hướng dẫn benchmark](benchmarks/README.md), [notebook Kaggle CPU](benchmarks/kaggle-baseline.ipynb) và thư mục [kết quả đo](benchmarks/results/). Bộ đo giữ cố định dataset, 10 VU, warmup 10 giây, đo 60 giây và bốn GET có JWT. Báo cáo gồm p50/p95/p99, RPS, tỷ lệ lỗi, tổng request và số người dùng đồng thời; login/setup/warmup không tính vào số đo. Kết quả local được ghi riêng, không coi là baseline Kaggle.
+Xem [hướng dẫn benchmark](backend/benchmarks/README.md), [notebook Kaggle CPU](backend/benchmarks/kaggle-baseline.ipynb) và thư mục [kết quả đo](backend/benchmarks/results/). Bộ đo giữ cố định dataset, 10 VU, warmup 10 giây, đo 60 giây và bốn GET có JWT. Báo cáo gồm p50/p95/p99, RPS, tỷ lệ lỗi, tổng request và số người dùng đồng thời; login/setup/warmup không tính vào số đo. Kết quả local được ghi riêng, không coi là baseline Kaggle.
 
-Hai repo cần truy cập được khi **không đăng nhập**: [online-exam-api](https://github.com/lth24021473/online-exam-api) và [online-exam-front](https://github.com/lth24021473/online-exam-front). Nếu GitHub/API trả 404 ẩn danh, chưa đạt xác nhận public. Việc kiểm tra code ở máy hoặc push thành công bằng tài khoản có quyền không chứng minh repo public. Chỉ công khai sau khi chủ repo kiểm tra không có secrets trong lịch sử Git.
+Repo cần truy cập được khi **không đăng nhập**: [online-exam-api](https://github.com/lth24021473/online-exam-api) (chứa cả `backend/` và `frontend/`). Nếu GitHub/API trả 404 ẩn danh, chưa đạt xác nhận public. Việc kiểm tra code ở máy hoặc push thành công bằng tài khoản có quyền không chứng minh repo public. Chỉ công khai sau khi chủ repo kiểm tra không có secrets trong lịch sử Git.
 
-Chạy `npm run github:check-public` để kiểm tra lại bằng GitHub REST không có token/cookie. Kết quả lưu ở `benchmarks/results/github-public-check.json`; script trả mã lỗi nếu chưa xác minh được cả hai repo public.
+Chạy `npm --prefix backend run github:check-public` để kiểm tra lại bằng GitHub REST không có token/cookie. Kết quả lưu ở `backend/benchmarks/results/github-public-check.json`; script trả mã lỗi nếu chưa xác minh được repo public.
