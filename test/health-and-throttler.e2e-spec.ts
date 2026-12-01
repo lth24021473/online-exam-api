@@ -316,11 +316,11 @@ describe('Health & Throttler (e2e)', () => {
       expect(blocked.body.message).toMatch(/Too Many Requests/i);
     });
 
-    it('throttles /attempts/:id/answers/:id after 5 requests per second per user, without blocking other users', async () => {
+    it('throttles /attempts/:id/answers/:id after 60 requests per minute per user, without blocking other users', async () => {
       const payload = { selectedOptionIndex: 1 };
 
-      // User A: requests 1 to 5 should succeed (200)
-      for (let i = 0; i < 5; i++) {
+      // User A: requests 1 to 60 should succeed (200)
+      for (let i = 0; i < 60; i++) {
         await request(app.getHttpServer())
           .put(`/api/v1/attempts/${ATTEMPT_ID}/answers/${QUESTION_ID}`)
           .set('Authorization', `Bearer ${userAToken}`)
@@ -328,7 +328,7 @@ describe('Health & Throttler (e2e)', () => {
           .expect(200);
       }
 
-      // User A: 6th request within the same second should be rejected with 429
+      // User A: the 61st request within the same minute is rejected with 429
       const blockedUserA = await request(app.getHttpServer())
         .put(`/api/v1/attempts/${ATTEMPT_ID}/answers/${QUESTION_ID}`)
         .set('Authorization', `Bearer ${userAToken}`)

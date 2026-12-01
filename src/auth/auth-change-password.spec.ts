@@ -7,6 +7,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { AuthService } from './auth.service';
 import { TokenRevocationService } from './token-revocation.service';
+import { UserAuthCacheService } from './user-auth-cache.service';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../database/prisma.service';
 import { MailService } from '../mail/mail.service';
@@ -60,6 +61,12 @@ describe('AuthService - changePassword', () => {
     sendPasswordResetEmail: jest.fn(),
   };
 
+  const mockAuthCache = {
+    get: jest.fn(),
+    set: jest.fn(),
+    invalidate: jest.fn(),
+  };
+
   beforeAll(async () => {
     hashedOldPassword = await bcrypt.hash(rawOldPassword, 10);
     mockUser.passwordHash = hashedOldPassword;
@@ -76,6 +83,7 @@ describe('AuthService - changePassword', () => {
         { provide: TokenRevocationService, useValue: mockRevocations },
         { provide: PrismaService, useValue: mockPrisma },
         { provide: MailService, useValue: mockMailService },
+        { provide: UserAuthCacheService, useValue: mockAuthCache },
       ],
     }).compile();
 
@@ -129,6 +137,7 @@ describe('AuthService - changePassword', () => {
       message: 'Password changed successfully',
       accessToken: 'mock-new-access-token',
     });
+    expect(mockAuthCache.invalidate).toHaveBeenCalledWith(mockUser.id);
   });
 
   it('rejects when current password does not match', async () => {

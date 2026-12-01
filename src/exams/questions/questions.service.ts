@@ -3,10 +3,12 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ExamStatus, Prisma, QuestionType, Role } from '@prisma/client';
 
 import { ExamsService } from '../exams.service';
+import { ExamCacheService } from '../exam-cache.service';
 import { QuestionsRepository } from './questions.repository';
 import { CreateQuestionDto } from './dto/create-question.dto';
 import { UpdateQuestionDto } from './dto/update-question.dto';
@@ -16,6 +18,8 @@ export class QuestionsService {
   constructor(
     private readonly questionsRepository: QuestionsRepository,
     private readonly examsService: ExamsService,
+    @Optional()
+    private readonly examCache?: ExamCacheService,
   ) {}
 
   private async assertAccessibleExam(
@@ -162,7 +166,7 @@ export class QuestionsService {
       );
     }
 
-    return this.questionsRepository.create(examId, {
+    const created = await this.questionsRepository.create(examId, {
       exam: {
         connect: {
           id: examId,
@@ -181,6 +185,8 @@ export class QuestionsService {
         })),
       },
     });
+    await this.examCache?.invalidate?.(examId);
+    return created;
   }
 
   async update(
@@ -264,7 +270,9 @@ export class QuestionsService {
       };
     }
 
-    return this.questionsRepository.update(examId, id, data);
+    const updated = await this.questionsRepository.update(examId, id, data);
+    await this.examCache?.invalidate?.(examId);
+    return updated;
   }
 
   async remove(
@@ -282,5 +290,6 @@ export class QuestionsService {
     }
 
     await this.questionsRepository.delete(examId, id);
+    await this.examCache?.invalidate?.(examId);
   }
 }

@@ -2,12 +2,17 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
 import { Role } from '@prisma/client';
 import { TokenRevocationService } from './token-revocation.service';
+import {
+  CachedAuthUser,
+  UserAuthCacheService,
+} from './user-auth-cache.service';
 import { PrismaService } from '../database/prisma.service';
 
 export interface AuthenticatedUser {
@@ -33,7 +38,47 @@ export class JwtAuthGuard implements CanActivate {
     private readonly jwtService: JwtService,
     private readonly revocations: TokenRevocationService,
     private readonly prisma: PrismaService,
+    @Optional()
+    private readonly authCache?: UserAuthCacheService,
   ) {}
+
+  /**
+   * Cache-aside lookup: serve the user snapshot from Redis for 15 minutes,
+   * otherwise reload it from MongoDB and warm the cache. Role/password
+   * changes explicitly invalidate `user:auth:{userId}`.
+   */
+  private async loadUser(userId: string): Promise<CachedAuthUser | null> {
+    const cached = await this.authCache?.get(userId);
+    if (cached) {
+      return cached;
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        authVersion: true,
+        fullName: true,
+        avatar: true,
+        cover: true,
+        workplace: true,
+        currentResidence: true,
+        createdAt: true,
+      },
+    });
+    if (!user) {
+      return null;
+    }
+
+    const snapshot: CachedAuthUser = {
+      ...user,
+      authVersion: user.authVersion ?? 0,
+    };
+    await this.authCache?.set(snapshot);
+    return snapshot;
+  }
 
   async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
@@ -78,21 +123,7 @@ export class JwtAuthGuard implements CanActivate {
     if (await this.revocations.isRevoked(token)) {
       throw new UnauthorizedException('Token has been revoked');
     }
-    const user = await this.prisma.user.findUnique({
-      where: { id: payload.sub },
-      select: {
-        id: true,
-        email: true,
-        role: true,
-        authVersion: true,
-        fullName: true,
-        avatar: true,
-        cover: true,
-        workplace: true,
-        currentResidence: true,
-        createdAt: true,
-      },
-    });
+    const user = await this.loadUser(payload.sub);
     if (!user) {
       throw new UnauthorizedException('Account no longer exists');
     }

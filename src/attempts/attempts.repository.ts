@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -7,7 +6,6 @@ import {
 import { AttemptStatus, ExamStatus, Prisma, Role, ViolationType } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { retryWithWriteConflict } from '../database/mongo-conflict-retry';
-import { lockExamStatus } from '../exams/exam-write-conflict';
 import { generateShuffledMapping } from './shuffling';
 
 const examInfo = { select: { id: true, title: true, enableProctoring: true, maxViolations: true, managerId: true } } as const;
@@ -114,92 +112,84 @@ export class AttemptsRepository {
     });
   }
 
-  createOrResume(data: {
+  async createOrResume(data: {
     userId: string;
     examId: string;
     deadlineAt: Date;
     totalQuestions: number;
     shuffledMapping?: Prisma.InputJsonValue;
   }) {
-    return this.withWriteConflictRetry(() =>
-      this.prisma.$transaction(async (tx) => {
-        const where = {
-          userId: data.userId,
-          examId: data.examId,
-          status: AttemptStatus.IN_PROGRESS,
-        };
-        const existing = await tx.attempt.findFirst({
-          where,
-          orderBy: { startedAt: 'desc' },
-        });
-        if (existing) return { attempt: existing, resumed: true };
+    try {
+      return await this.withWriteConflictRetry(() =>
+        this.prisma.$transaction(async (tx) => {
+          const where = {
+            userId: data.userId,
+            examId: data.examId,
+            status: AttemptStatus.IN_PROGRESS,
+          };
+          const existing = await tx.attempt.findFirst({
+            where,
+            orderBy: { startedAt: 'desc' },
+          });
+          if (existing) return { attempt: existing, resumed: true };
 
-        const user = await tx.user.findUnique({
-          where: { id: data.userId },
-          select: { updatedAt: true },
-        });
-        if (!user) throw new NotFoundException('User not found');
-        // Serialize new attempts for the same account across API processes.
-        // A strictly later timestamp guarantees an actual write, even when
-        // concurrent requests arrive in the same millisecond. No JWT version
-        // changes, so starting an exam preserves every current session.
-        await tx.user.update({
-          where: { id: data.userId },
-          data: {
-            updatedAt: new Date(
-              Math.max(Date.now(), user.updatedAt.getTime() + 1),
-            ),
-          },
-        });
-
-        // Share the exam write lock with publish/close so a stale service
-        // snapshot cannot create a new attempt after closure has committed.
-        try {
-          await lockExamStatus(tx, data.examId, ExamStatus.PUBLISHED);
-        } catch (error) {
-          if (error instanceof BadRequestException) {
+          // Closing an exam must not be undone by a stale service snapshot.
+          // A read inside the transaction is enough here: the partial unique
+          // index below is what serialises concurrent starts for one user.
+          const exam = await tx.exam.findUnique({
+            where: { id: data.examId },
+            select: { status: true },
+          });
+          if (!exam || exam.status !== ExamStatus.PUBLISHED) {
             throw new ConflictException('Exam is closed');
           }
-          throw error;
-        }
 
-        const running = await tx.attempt.findFirst({
-          where,
-          orderBy: { startedAt: 'desc' },
-        });
-        if (running) return { attempt: running, resumed: true };
-
-        let shuffledMapping = data.shuffledMapping;
-        if (!shuffledMapping && tx.question?.findMany) {
-          const questions = await tx.question.findMany({
-            where: { examId: data.examId },
-            orderBy: { position: 'asc' },
-            select: {
-              id: true,
-              options: {
-                orderBy: { position: 'asc' },
-                select: { id: true },
+          let shuffledMapping = data.shuffledMapping;
+          if (!shuffledMapping && tx.question?.findMany) {
+            const questions = await tx.question.findMany({
+              where: { examId: data.examId },
+              orderBy: { position: 'asc' },
+              select: {
+                id: true,
+                options: {
+                  orderBy: { position: 'asc' },
+                  select: { id: true },
+                },
               },
-            },
-          });
-          if (questions && questions.length > 0) {
-            shuffledMapping = generateShuffledMapping(
-              questions,
-            ) as unknown as Prisma.InputJsonValue;
+            });
+            if (questions && questions.length > 0) {
+              shuffledMapping = generateShuffledMapping(
+                questions,
+              ) as unknown as Prisma.InputJsonValue;
+            }
           }
-        }
 
-        return {
-          attempt: await tx.attempt.create({
-            data: {
-              ...data,
-              ...(shuffledMapping ? { shuffledMapping } : {}),
-            },
-          }),
-          resumed: false,
-        };
-      }),
-    );
+          return {
+            attempt: await tx.attempt.create({
+              data: {
+                ...data,
+                ...(shuffledMapping ? { shuffledMapping } : {}),
+              },
+            }),
+            resumed: false,
+          };
+        }),
+      );
+    } catch (error) {
+      // The partial unique index on { userId, examId, status: IN_PROGRESS }
+      // rejects a concurrent duplicate. Resume the attempt the winner wrote
+      // instead of surfacing a duplicate-key error to the student.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const running = await this.findInProgress(data.userId, data.examId);
+        if (running) {
+          return { attempt: running, resumed: true };
+        }
+      }
+      throw error;
+    }
   }
 
   findById(id: string) {

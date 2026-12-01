@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import type Redis from 'ioredis';
 import { RedisModule } from './redis.module';
 import { RedisService } from './redis.service';
 
@@ -114,6 +115,18 @@ describe('RedisService', () => {
       expect(mockRedisConstructor).not.toHaveBeenCalled();
       await expect(service.ping()).rejects.toThrow('Redis is not configured');
     });
+
+    it('rejects cache operations with a clear error when Redis is not configured', async () => {
+      const service = new RedisService(createConfigService({}));
+
+      await expect(service.get('key')).rejects.toThrow('Redis is not configured');
+      await expect(service.set('key', 'value')).rejects.toThrow(
+        'Redis is not configured',
+      );
+      await expect(service.hgetall('hash')).rejects.toThrow(
+        'Redis is not configured',
+      );
+    });
   });
 
   describe('initialization options and error handling', () => {
@@ -209,6 +222,29 @@ describe('RedisService', () => {
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('connect ECONNREFUSED'),
       );
+    });
+
+    it('connects to Redis on module init if status is wait', async () => {
+      const client = createMockRedisClient({ status: 'wait' });
+      nextMockClientFactory = () => client;
+      const service = new RedisService(
+        createConfigService({ REDIS_HOST: 'localhost' }),
+      );
+
+      await service.onModuleInit();
+
+      expect(client.connect).toHaveBeenCalled();
+    });
+
+    it('handles a connection error on startup without throwing an unhandled exception', async () => {
+      const client = createMockRedisClient({ status: 'wait' });
+      client.connect.mockRejectedValue(new Error('Connection refused'));
+      nextMockClientFactory = () => client;
+      const service = new RedisService(
+        createConfigService({ REDIS_HOST: 'localhost' }),
+      );
+
+      await expect(service.onModuleInit()).resolves.toBeUndefined();
     });
   });
 
@@ -382,11 +418,11 @@ describe('RedisService', () => {
 
       expect(client.quit).toHaveBeenCalledTimes(1);
       expect(client.disconnect).toHaveBeenCalledTimes(1);
-import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
-import { RedisService } from './redis.service';
+    });
+  });
+});
 
-describe('RedisService (TV1-01 & TV2-04)', () => {
+describe('RedisService (delegation)', () => {
   let service: RedisService;
   let mockClient: jest.Mocked<Partial<Redis>>;
   let configService: { get: jest.Mock };
@@ -406,6 +442,9 @@ describe('RedisService (TV1-01 & TV2-04)', () => {
       hdel: jest.fn(),
       hlen: jest.fn(),
       expire: jest.fn(),
+      incr: jest.fn(),
+      pexpire: jest.fn(),
+      pttl: jest.fn(),
       ttl: jest.fn(),
       exists: jest.fn(),
       ping: jest.fn(),
@@ -570,6 +609,21 @@ describe('RedisService (TV1-01 & TV2-04)', () => {
 
       const ping = await service.ping();
       expect(ping).toBe('PONG');
+    });
+
+    it('delegates incr, pexpire and pttl for the Redis throttler counter', async () => {
+      mockClient.incr = jest.fn().mockResolvedValue(3);
+      mockClient.pexpire = jest.fn().mockResolvedValue(1);
+      mockClient.pttl = jest.fn().mockResolvedValue(42000);
+
+      await expect(service.incr('throttle:key')).resolves.toBe(3);
+      expect(mockClient.incr).toHaveBeenCalledWith('throttle:key');
+
+      await expect(service.pexpire('throttle:key', 60000)).resolves.toBe(1);
+      expect(mockClient.pexpire).toHaveBeenCalledWith('throttle:key', 60000);
+
+      await expect(service.pttl('throttle:key')).resolves.toBe(42000);
+      expect(mockClient.pttl).toHaveBeenCalledWith('throttle:key');
     });
   });
 });

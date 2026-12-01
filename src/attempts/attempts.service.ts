@@ -42,6 +42,7 @@ import {
   JOB_SAVE_ANSWER,
 } from '../queue/queue.constants';
 import { RedisService } from '../redis/redis.service';
+import { ExamCacheService } from '../exams/exam-cache.service';
 
 export { MAX_SCORE };
 
@@ -78,6 +79,8 @@ export class AttemptsService {
     private readonly answerSaveQueue?: Queue,
     @Optional()
     private readonly redisService?: RedisService,
+    @Optional()
+    private readonly examCache?: ExamCacheService,
   ) {
     this.gradingStrategy = gradingStrategy ?? new StandardGradingStrategy();
   }
@@ -475,8 +478,13 @@ export class AttemptsService {
   }
 
   private async buildSession(attempt: Attempt, exam: ExamInfo) {
+    // The student view of the exam (answer key stripped) is cached by
+    // ExamsService.findOne; reuse its questions when available.
+    const cachedQuestions = this.examCache
+      ? await this.examCache.getStudentQuestions?.(attempt.examId) ?? null
+      : null;
     const [questions, dbAnswers] = await Promise.all([
-      this.repo.listQuestions(attempt.examId),
+      cachedQuestions ?? this.repo.listQuestions(attempt.examId),
       this.repo.listAnswers(attempt.id),
     ]);
 

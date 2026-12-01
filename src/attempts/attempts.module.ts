@@ -18,8 +18,7 @@ import {
 
 @Module({
   // AuthModule exports the guards and JWT dependencies through AuthSecurityModule.
-  imports: [PrismaModule, AuthModule, ExamsModule],
-  imports: [PrismaModule, AuthModule, QueueModule, RedisModule],
+  imports: [PrismaModule, AuthModule, ExamsModule, QueueModule, RedisModule],
   controllers: [AttemptsController],
   providers: [
     AttemptsService,

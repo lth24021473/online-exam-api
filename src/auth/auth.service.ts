@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Prisma, Role, User } from '@prisma/client';
@@ -10,6 +11,7 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { TokenRevocationService } from './token-revocation.service';
+import { UserAuthCacheService } from './user-auth-cache.service';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../database/prisma.service';
 import { MailService } from '../mail/mail.service';
@@ -28,6 +30,8 @@ export class AuthService {
     private readonly revocations: TokenRevocationService,
     private readonly prisma: PrismaService,
     private readonly mailService: MailService,
+    @Optional()
+    private readonly authCache?: UserAuthCacheService,
   ) {}
 
   async register(registerDto: RegisterDto) {
@@ -175,6 +179,10 @@ export class AuthService {
       },
     });
 
+    // A password reset invalidates every existing session, so the cached
+    // user snapshot (including authVersion) must not outlive it.
+    await this.authCache?.invalidate(user.id);
+
     // Clean up reset token for this email
     await this.prisma.passwordResetToken
       .deleteMany({ where: { email: user.email } })
@@ -229,6 +237,8 @@ export class AuthService {
         authVersion: { increment: 1 },
       },
     });
+
+    await this.authCache?.invalidate(user.id);
 
     const payload = {
       sub: updated.id,
@@ -340,6 +350,21 @@ export class AuthService {
       authVersion: _authVersion,
       ...safeUser
     } = user;
+
+    // Warm the cache-aside entry used by JwtAuthGuard so the first protected
+    // request after login does not need a second MongoDB read.
+    await this.authCache?.set({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      authVersion: user.authVersion ?? 0,
+      fullName: user.fullName,
+      avatar: user.avatar,
+      cover: user.cover,
+      workplace: user.workplace,
+      currentResidence: user.currentResidence,
+      createdAt: user.createdAt,
+    });
 
     return {
       accessToken,

@@ -9,8 +9,17 @@ const prismaError = (code: string) =>
   });
 
 describe('retryExamWrite', () => {
-  beforeEach(() => jest.useFakeTimers());
-  afterEach(() => jest.useRealTimers());
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // Full Jitter with a zero random draw keeps the fake-timer sequence
+    // deterministic while still exercising the retry loop.
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
 
   it('recovers from write conflicts after giving competing writes time to finish', async () => {
     const result = { id: 'exam-id' };
@@ -21,23 +30,18 @@ describe('retryExamWrite', () => {
       .mockResolvedValue(result);
     const pending = retryExamWrite(operation);
 
-    await jest.advanceTimersByTimeAsync(19);
-    expect(operation).toHaveBeenCalledTimes(1);
-    await jest.advanceTimersByTimeAsync(1);
-    expect(operation).toHaveBeenCalledTimes(2);
-    await jest.advanceTimersByTimeAsync(39);
-    expect(operation).toHaveBeenCalledTimes(2);
-    await jest.advanceTimersByTimeAsync(1);
+    await jest.runAllTimersAsync();
+
     await expect(pending).resolves.toBe(result);
     expect(operation).toHaveBeenCalledTimes(3);
   });
 
-  it('returns a typed HTTP conflict after exhausting retries', async () => {
+  it('returns a typed HTTP conflict after exhausting five attempts', async () => {
     const operation = jest.fn().mockRejectedValue(prismaError('P2034'));
     // Attach a rejection handler before advancing timers to avoid an
-    // unhandled rejection while the third attempt is settling.
+    // unhandled rejection while the final attempt is settling.
     const outcome = retryExamWrite(operation).catch((error: unknown) => error);
-    await jest.advanceTimersByTimeAsync(60);
+    await jest.runAllTimersAsync();
     const error = await outcome;
 
     expect(error).toBeInstanceOf(ConflictException);
@@ -45,7 +49,7 @@ describe('retryExamWrite', () => {
     expect((error as ConflictException).message).toBe(
       'Exam changed concurrently. Please retry the operation',
     );
-    expect(operation).toHaveBeenCalledTimes(3);
+    expect(operation).toHaveBeenCalledTimes(5);
   });
 
   it('preserves duplicate-position validation without retrying', async () => {

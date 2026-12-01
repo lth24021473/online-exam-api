@@ -3,17 +3,30 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ExamStatus, Prisma, QuestionType, Role } from '@prisma/client';
 import { ExamsRepository } from './exams.repository';
+import {
+  CachedExamView,
+  ExamCacheService,
+} from './exam-cache.service';
 import { CreateExamDto } from './dto/create-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
 import { ReopenExamDto } from './dto/reopen-exam.dto';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
 
+type ExamWithQuestions = NonNullable<
+  Awaited<ReturnType<ExamsRepository['findById']>>
+>;
+
 @Injectable()
 export class ExamsService {
-  constructor(private readonly examsRepository: ExamsRepository) {}
+  constructor(
+    private readonly examsRepository: ExamsRepository,
+    @Optional()
+    private readonly examCache?: ExamCacheService,
+  ) {}
 
   async findOneOrFail(id: string) {
     const exam = await this.examsRepository.findById(id);
@@ -171,7 +184,27 @@ export class ExamsService {
   }
 
   async findOne(id: string, userId: string, role: Role) {
-    const exam = await this.findOneOrFail(id);
+    const isStudent = role === Role.STUDENT;
+    const cached = isStudent
+      ? await this.examCache?.getStudentExam?.(id)
+      : await this.examCache?.getGradingExam?.(id);
+
+    const exam = cached ? this.fromCachedView(cached) : await this.findOneOrFail(id);
+    if (!cached) {
+      // Students only ever fill the sanitized view; managers/admins fill the
+      // grading view. Never mix the two or cached answers could leak.
+      if (isStudent) {
+        await this.examCache?.setStudentExam?.(
+          id,
+          this.toCachedView(exam as ExamWithQuestions, true),
+        );
+      } else {
+        await this.examCache?.setGradingExam?.(
+          id,
+          this.toCachedView(exam as ExamWithQuestions, false),
+        );
+      }
+    }
 
     if (exam.classroomId) {
       const isOwner = exam.managerId === userId;
@@ -193,31 +226,87 @@ export class ExamsService {
     } else if (exam.status !== ExamStatus.PUBLISHED) {
       throw new ForbiddenException('Exam is not published');
     }
-    if (role === Role.STUDENT) {
-      const statsMap =
-        typeof this.examsRepository.getStudentAttemptStatsForExams ===
-        'function'
-          ? await this.examsRepository.getStudentAttemptStatsForExams(userId, [
-              exam.id,
-            ])
-          : undefined;
-      const sanitized = this.sanitizeExamForStudent(
-        exam,
-        statsMap?.get(exam.id),
-      );
-      return {
-        ...sanitized,
-        questions: exam.questions.map((question) => ({
-          ...question,
-          options: question.options.map((option) => ({
-            id: option.id,
-            content: option.content,
-            position: option.position,
-          })),
-        })),
-      };
+    if (isStudent) {
+      return this.toStudentView(exam);
     }
     return exam;
+  }
+
+  /** Strip the answer key from every question before it leaves the service. */
+  private toStudentView(exam: {
+    questions: Array<{
+      id: string;
+      content: string;
+      position: number;
+      options: Array<{ id: string; content: string; position: number }>;
+    }>;
+  }) {
+    return {
+      ...exam,
+      questions: exam.questions.map((question) => ({
+        ...question,
+        options: question.options.map((option) => ({
+          id: option.id,
+          content: option.content,
+          position: option.position,
+        })),
+      })),
+    };
+  }
+
+  private toCachedView(
+    exam: ExamWithQuestions,
+    studentView: boolean,
+  ): CachedExamView {
+    return {
+      exam: {
+        id: exam.id,
+        title: exam.title,
+        description: exam.description,
+        instructions: exam.instructions,
+        durationMinutes: exam.durationMinutes,
+        maxAttempts: exam.maxAttempts,
+        enableProctoring: exam.enableProctoring,
+        maxViolations: exam.maxViolations,
+        status: exam.status,
+        managerId: exam.managerId,
+        classroomId: exam.classroomId,
+        opensAt: exam.opensAt,
+        closesAt: exam.closesAt,
+        publishedAt: exam.publishedAt,
+        closedAt: exam.closedAt,
+        createdAt: exam.createdAt,
+        updatedAt: exam.updatedAt,
+      },
+      questions: exam.questions.map((question) => ({
+        id: question.id,
+        examId: question.examId,
+        content: question.content,
+        position: question.position,
+        options: question.options.map((option) =>
+          studentView
+            ? {
+                id: option.id,
+                content: option.content,
+                position: option.position,
+              }
+            : {
+                id: option.id,
+                questionId: option.questionId,
+                content: option.content,
+                position: option.position,
+                isCorrect: option.isCorrect,
+              },
+        ),
+      })),
+    };
+  }
+
+  private fromCachedView(view: CachedExamView) {
+    return {
+      ...view.exam,
+      questions: view.questions,
+    };
   }
 
   async update(id: string, managerId: string, dto: UpdateExamDto, role: Role) {
@@ -253,18 +342,31 @@ export class ExamsService {
 
     if (exam.status === ExamStatus.DRAFT) {
       if (dto.durationMinutes !== undefined) updateData.durationMinutes = dto.durationMinutes;
-      return this.examsRepository.update(id, updateData, ExamStatus.DRAFT);
+      const updated = await this.examsRepository.update(
+        id,
+        updateData,
+        ExamStatus.DRAFT,
+      );
+      await this.examCache?.invalidate?.(id);
+      return updated;
     }
     if (dto.durationMinutes !== undefined) {
       throw new BadRequestException('Duration cannot be modified after publish');
     }
-    return this.examsRepository.update(id, updateData, exam.status);
+    const updated = await this.examsRepository.update(
+      id,
+      updateData,
+      exam.status,
+    );
+    await this.examCache?.invalidate?.(id);
+    return updated;
   }
 
   async remove(id: string, managerId: string, role: Role) {
     const exam = await this.findOneOrFail(id);
     this.assertOwner(exam, managerId, role);
     await this.examsRepository.delete(id);
+    await this.examCache?.invalidate?.(id);
   }
 
   async publish(id: string, managerId: string, role: Role) {
@@ -301,7 +403,9 @@ export class ExamsService {
         'Each question must have valid options and correct answer(s) for its question type',
       );
     }
-    return this.examsRepository.publish(id);
+    const published = await this.examsRepository.publish(id);
+    await this.examCache?.invalidate?.(id);
+    return published;
   }
 
   async close(id: string, managerId: string, role: Role) {
@@ -309,7 +413,9 @@ export class ExamsService {
     this.assertOwner(exam, managerId, role);
     if (exam.status !== ExamStatus.PUBLISHED)
       throw new BadRequestException('Only PUBLISHED exams can be closed');
-    return this.examsRepository.close(id);
+    const closed = await this.examsRepository.close(id);
+    await this.examCache?.invalidate?.(id);
+    return closed;
   }
 
   async reopen(
@@ -323,10 +429,9 @@ export class ExamsService {
     if (exam.status !== ExamStatus.CLOSED)
       throw new BadRequestException('Only CLOSED exams can be reopened');
     const closesAt = dto?.closesAt ? new Date(dto.closesAt) : undefined;
-    if (closesAt !== undefined) {
-      this.validateSchedule(exam.opensAt, closesAt);
-    }
-    return this.examsRepository.reopen(id, closesAt);
+    const reopened = await this.examsRepository.reopen(id, closesAt);
+    await this.examCache?.invalidate?.(id);
+    return reopened;
   }
 
   async results(
