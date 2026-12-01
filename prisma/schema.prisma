@@ -19,6 +19,12 @@ enum ExamStatus {
   CLOSED
 }
 
+enum QuestionType {
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  TRUE_FALSE
+}
+
 enum AttemptStatus {
   IN_PROGRESS
   SUBMITTED
@@ -111,6 +117,7 @@ model Exam {
   opensAt          DateTime?
   closesAt         DateTime?
   maxAttempts      Int        @default(1)
+  accessCode       String?
   enableProctoring Boolean    @default(true)
   maxViolations    Int        @default(3)
   createdAt        DateTime   @default(now())
@@ -133,6 +140,7 @@ model Question {
   id       String          @id @default(auto()) @map("_id") @db.ObjectId
   examId   String          @db.ObjectId
   exam     Exam            @relation(fields: [examId], references: [id])
+  type     QuestionType    @default(SINGLE_CHOICE)
   content  String
   options  Option[]
   position Int
@@ -199,14 +207,15 @@ model AttemptViolation {
 }
 
 model AttemptAnswer {
-  id               String   @id @default(auto()) @map("_id") @db.ObjectId
-  attemptId        String   @db.ObjectId
-  attempt          Attempt  @relation(fields: [attemptId], references: [id])
-  questionId       String   @db.ObjectId
-  question         Question @relation(fields: [questionId], references: [id])
-  selectedOptionId String   @db.ObjectId
-  selectedOption   Option   @relation(fields: [selectedOptionId], references: [id])
-  updatedAt        DateTime @updatedAt
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  attemptId         String   @db.ObjectId
+  attempt           Attempt  @relation(fields: [attemptId], references: [id])
+  questionId        String   @db.ObjectId
+  question          Question @relation(fields: [questionId], references: [id])
+  selectedOptionId  String   @db.ObjectId
+  selectedOption    Option   @relation(fields: [selectedOptionId], references: [id])
+  selectedOptionIds String[] @default([]) @db.ObjectId
+  updatedAt         DateTime @updatedAt
 
   @@unique([attemptId, questionId])
   @@index([questionId])

@@ -12,6 +12,7 @@ const examInfo = { select: { id: true, title: true, enableProctoring: true, maxV
 
 const gradingQuestionSelect = {
   id: true,
+  type: true,
   content: true,
   position: true,
   options: {
@@ -23,6 +24,7 @@ const gradingQuestionSelect = {
 const gradingAnswerSelect = {
   questionId: true,
   selectedOptionId: true,
+  selectedOptionIds: true,
   updatedAt: true,
   selectedOption: { select: { position: true } },
 } as const;
@@ -67,6 +69,7 @@ export class AttemptsRepository {
         opensAt: true,
         closesAt: true,
         maxAttempts: true,
+        accessCode: true,
         enableProctoring: true,
         maxViolations: true,
         managerId: true,
@@ -219,6 +222,7 @@ export class AttemptsRepository {
       orderBy: { position: 'asc' },
       select: {
         id: true,
+        type: true,
         content: true,
         position: true,
         options: {
@@ -243,6 +247,7 @@ export class AttemptsRepository {
       where: { id: questionId, examId },
       select: {
         id: true,
+        type: true,
         options: {
           orderBy: { position: 'asc' },
           select: { id: true, position: true },
@@ -263,7 +268,12 @@ export class AttemptsRepository {
     userId: string,
     questionId: string,
     selectedOptionId: string,
+    selectedOptionIds?: string[],
   ) {
+    const multiField =
+      selectedOptionIds && selectedOptionIds.length > 0
+        ? { selectedOptionIds }
+        : {};
     return this.withWriteConflictRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const { count } = await tx.attempt.updateMany({
@@ -281,8 +291,13 @@ export class AttemptsRepository {
 
         return tx.attemptAnswer.upsert({
           where: { attemptId_questionId: { attemptId, questionId } },
-          create: { attemptId, questionId, selectedOptionId },
-          update: { selectedOptionId },
+          create: {
+            attemptId,
+            questionId,
+            selectedOptionId,
+            ...multiField,
+          },
+          update: { selectedOptionId, ...multiField },
           select: gradingAnswerSelect,
         });
       }),
@@ -298,7 +313,12 @@ export class AttemptsRepository {
     userId: string,
     questionId: string,
     selectedOptionId: string,
+    selectedOptionIds?: string[],
   ) {
+    const multiField =
+      selectedOptionIds && selectedOptionIds.length > 0
+        ? { selectedOptionIds }
+        : {};
     return this.withWriteConflictRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const attempt = await tx.attempt.findFirst({
@@ -325,8 +345,13 @@ export class AttemptsRepository {
 
         return tx.attemptAnswer.upsert({
           where: { attemptId_questionId: { attemptId, questionId } },
-          create: { attemptId, questionId, selectedOptionId },
-          update: { selectedOptionId },
+          create: {
+            attemptId,
+            questionId,
+            selectedOptionId,
+            ...multiField,
+          },
+          update: { selectedOptionId, ...multiField },
           select: gradingAnswerSelect,
         });
       }),
@@ -339,7 +364,11 @@ export class AttemptsRepository {
   upsertAnswersBatch(
     attemptId: string,
     userId: string,
-    answers: Array<{ questionId: string; selectedOptionId: string }>,
+    answers: Array<{
+      questionId: string;
+      selectedOptionId: string;
+      selectedOptionIds?: string[];
+    }>,
   ) {
     if (!answers || answers.length === 0) {
       return Promise.resolve([]);
@@ -371,6 +400,10 @@ export class AttemptsRepository {
 
         const results = [];
         for (const ans of answers) {
+          const multiField =
+            ans.selectedOptionIds && ans.selectedOptionIds.length > 0
+              ? { selectedOptionIds: ans.selectedOptionIds }
+              : {};
           const res = await tx.attemptAnswer.upsert({
             where: {
               attemptId_questionId: {
@@ -382,8 +415,12 @@ export class AttemptsRepository {
               attemptId,
               questionId: ans.questionId,
               selectedOptionId: ans.selectedOptionId,
+              ...multiField,
             },
-            update: { selectedOptionId: ans.selectedOptionId },
+            update: {
+              selectedOptionId: ans.selectedOptionId,
+              ...multiField,
+            },
             select: gradingAnswerSelect,
           });
           results.push(res);

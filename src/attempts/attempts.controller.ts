@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   DefaultValuePipe,
@@ -35,6 +36,7 @@ import { ParseObjectIdPipe } from './parse-object-id.pipe';
 import { AttemptsService } from './attempts.service';
 import { SaveAnswerDto } from './dto/save-answer.dto';
 import { RecordViolationDto } from './dto/record-violation.dto';
+import { StartAttemptDto } from './dto/start-attempt.dto';
 import { Throttle } from '@nestjs/throttler';
 import { getUserTracker } from '../common/throttler/user-tracker';
 
@@ -58,11 +60,13 @@ export class AttemptsController {
   start(
     @Req() request: AuthenticatedRequest,
     @Param('examId', ParseObjectIdPipe) examId: string,
+    @Body() dto?: StartAttemptDto,
   ) {
     return this.attemptsService.start(
       request.user.id,
       examId,
       request.user.role as Role,
+      dto?.accessCode,
     );
   }
 
@@ -109,11 +113,20 @@ export class AttemptsController {
     @Param('questionId', ParseObjectIdPipe) questionId: string,
     @Body() dto: SaveAnswerDto,
   ) {
+    const selection =
+      dto.selectedOptionIndices !== undefined
+        ? dto.selectedOptionIndices
+        : dto.selectedOptionIndex;
+    if (selection === undefined) {
+      throw new BadRequestException(
+        'selectedOptionIndex or selectedOptionIndices is required',
+      );
+    }
     return this.attemptsService.saveAnswer(
       request.user.id,
       attemptId,
       questionId,
-      dto.selectedOptionIndex,
+      selection,
     );
   }
 

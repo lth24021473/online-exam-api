@@ -5,7 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { ExamStatus, Prisma, Role } from '@prisma/client';
+import { ExamStatus, Prisma, QuestionType, Role } from '@prisma/client';
 
 import { ExamsService } from '../exams.service';
 import { ExamCacheService } from '../exam-cache.service';
@@ -68,6 +68,76 @@ export class QuestionsService {
     return question;
   }
 
+  private resolveCorrectIndices(
+    type: QuestionType,
+    optionsLength: number,
+    correctOptionIndex?: number,
+    correctOptionIndices?: number[],
+    fallbackIndices?: number[],
+  ): number[] {
+    let rawIndices: number[];
+
+    if (correctOptionIndices !== undefined) {
+      rawIndices = correctOptionIndices;
+    } else if (correctOptionIndex !== undefined) {
+      rawIndices = [correctOptionIndex];
+    } else if (fallbackIndices !== undefined && fallbackIndices.length > 0) {
+      rawIndices = fallbackIndices;
+    } else {
+      throw new BadRequestException(
+        'correctOptionIndex or correctOptionIndices is required',
+      );
+    }
+
+    const uniqueIndices = Array.from(new Set(rawIndices));
+    if (uniqueIndices.length !== rawIndices.length) {
+      throw new BadRequestException(
+        'correctOptionIndices must not contain duplicate values',
+      );
+    }
+
+    if (uniqueIndices.some((idx) => idx < 0 || idx >= optionsLength)) {
+      throw new BadRequestException('correctOptionIndex is out of range');
+    }
+
+    if (type === QuestionType.TRUE_FALSE) {
+      if (optionsLength !== 2) {
+        throw new BadRequestException(
+          'TRUE_FALSE question must have exactly 2 options',
+        );
+      }
+      if (uniqueIndices.length !== 1) {
+        throw new BadRequestException(
+          'TRUE_FALSE question must have exactly one correct option',
+        );
+      }
+    } else if (type === QuestionType.SINGLE_CHOICE) {
+      if (optionsLength < 2) {
+        throw new BadRequestException(
+          'SINGLE_CHOICE question must have at least 2 options',
+        );
+      }
+      if (uniqueIndices.length !== 1) {
+        throw new BadRequestException(
+          'SINGLE_CHOICE question must have exactly one correct option',
+        );
+      }
+    } else if (type === QuestionType.MULTIPLE_CHOICE) {
+      if (optionsLength < 2) {
+        throw new BadRequestException(
+          'MULTIPLE_CHOICE question must have at least 2 options',
+        );
+      }
+      if (uniqueIndices.length < 1) {
+        throw new BadRequestException(
+          'MULTIPLE_CHOICE question must have at least one correct option',
+        );
+      }
+    }
+
+    return uniqueIndices;
+  }
+
   async create(
     examId: string,
     managerId: string,
@@ -76,9 +146,14 @@ export class QuestionsService {
   ) {
     await this.assertAccessibleExam(examId, managerId, role, true);
 
-    if (dto.correctOptionIndex >= dto.options.length) {
-      throw new BadRequestException('correctOptionIndex is out of range');
-    }
+    const type = dto.type ?? QuestionType.SINGLE_CHOICE;
+    const correctIndices = this.resolveCorrectIndices(
+      type,
+      dto.options.length,
+      dto.correctOptionIndex,
+      dto.correctOptionIndices,
+    );
+    const correctIndexSet = new Set(correctIndices);
 
     const existing = await this.questionsRepository.existsByPosition(
       examId,
@@ -98,6 +173,7 @@ export class QuestionsService {
         },
       },
 
+      type,
       content: dto.content,
       position: dto.position,
 
@@ -105,7 +181,7 @@ export class QuestionsService {
         create: dto.options.map((content, position) => ({
           content,
           position,
-          isCorrect: position === dto.correctOptionIndex,
+          isCorrect: correctIndexSet.has(position),
         })),
       },
     });
@@ -128,25 +204,30 @@ export class QuestionsService {
       throw new NotFoundException('Question not found');
     }
 
-    const currentCorrectIndex = question.options.find(
-      (option) => option.isCorrect,
-    )?.position;
+    const currentCorrectIndices = question.options
+      .filter((option) => option.isCorrect)
+      .map((option) => option.position);
 
     if (
-      currentCorrectIndex === undefined &&
-      dto.correctOptionIndex === undefined
+      currentCorrectIndices.length === 0 &&
+      dto.correctOptionIndex === undefined &&
+      dto.correctOptionIndices === undefined
     ) {
       throw new BadRequestException('Question has no correct option');
     }
 
+    const finalType = dto.type ?? question.type ?? QuestionType.SINGLE_CHOICE;
     const finalOptions =
       dto.options ?? question.options.map((option) => option.content);
 
-    const finalIndex = dto.correctOptionIndex ?? currentCorrectIndex!;
-
-    if (finalIndex < 0 || finalIndex >= finalOptions.length) {
-      throw new BadRequestException('correctOptionIndex is out of range');
-    }
+    const finalCorrectIndices = this.resolveCorrectIndices(
+      finalType,
+      finalOptions.length,
+      dto.correctOptionIndex,
+      dto.correctOptionIndices,
+      currentCorrectIndices,
+    );
+    const correctIndexSet = new Set(finalCorrectIndices);
 
     if (dto.position !== undefined && dto.position !== question.position) {
       const conflict = await this.questionsRepository.existsByPosition(
@@ -161,6 +242,10 @@ export class QuestionsService {
 
     const data: Prisma.QuestionUpdateInput = {};
 
+    if (dto.type !== undefined) {
+      data.type = dto.type;
+    }
+
     if (dto.content !== undefined) {
       data.content = dto.content;
     }
@@ -169,14 +254,18 @@ export class QuestionsService {
       data.position = dto.position;
     }
 
-    if (dto.options !== undefined || dto.correctOptionIndex !== undefined) {
+    if (
+      dto.options !== undefined ||
+      dto.correctOptionIndex !== undefined ||
+      dto.correctOptionIndices !== undefined
+    ) {
       data.options = {
         deleteMany: {},
 
         create: finalOptions.map((content, position) => ({
           content,
           position,
-          isCorrect: position === finalIndex,
+          isCorrect: correctIndexSet.has(position),
         })),
       };
     }
