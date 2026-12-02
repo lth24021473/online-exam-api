@@ -34,6 +34,7 @@ import { CreateExamDto } from './dto/create-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
 import { ReopenExamDto } from './dto/reopen-exam.dto';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
+import { ListAssignmentsQueryDto } from './dto/list-assignments-query.dto';
 import { ParseObjectIdPipe } from '../attempts/parse-object-id.pipe';
 
 @ApiTags('Exams')
@@ -62,6 +63,23 @@ export class ExamsController {
   @ApiOkResponse({ description: 'List of exams' })
   findAll(@Req() req: AuthenticatedRequest) {
     return this.examsService.findAll(req.user.id, req.user.role as Role);
+  }
+
+  @Get('assignments')
+  @Roles(Role.STUDENT, Role.EXAM_MANAGER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Danh sách nhiệm vụ / đề thi được giao từ các lớp học đã duyệt của người dùng',
+  })
+  @ApiOkResponse({
+    description:
+      'Tổng hợp trạng thái (TODO, IN_PROGRESS, COMPLETED, OVERDUE, UPCOMING) và danh sách đề thi lớp học',
+  })
+  listAssignments(
+    @Req() req: AuthenticatedRequest,
+    @Query() query?: ListAssignmentsQueryDto,
+  ) {
+    return this.examsService.listStudentAssignments(req.user.id, query);
   }
 
   @Get(':id/results')

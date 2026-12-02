@@ -2,6 +2,12 @@ import { apiRequest } from './api';
 
 export type UserRole = 'STUDENT' | 'EXAM_MANAGER' | 'ADMIN';
 export type ClassroomMemberStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type AssignmentTaskStatus =
+  | 'TODO'
+  | 'IN_PROGRESS'
+  | 'COMPLETED'
+  | 'OVERDUE'
+  | 'UPCOMING';
 
 export interface AuthUser {
   id: string;
@@ -9,6 +15,8 @@ export interface AuthUser {
   fullName: string;
   role: UserRole;
   avatar?: string | null;
+  workplace?: string | null;
+  currentResidence?: string | null;
 }
 
 export interface LoginResponse {
@@ -70,6 +78,41 @@ export interface ClassroomExamItem {
   opensAt?: string | null;
   closesAt?: string | null;
   maxAttempts?: number;
+  requiresAccessCode?: boolean;
+  attemptsUsed?: number;
+  remainingAttempts?: number;
+  hasActiveAttempt?: boolean;
+  _count?: {
+    questions?: number;
+    attempts?: number;
+  };
+}
+
+export interface StudentAssignmentItem extends ClassroomExamItem {
+  publishedAt?: string | null;
+  classroomId?: string | null;
+  classroom?: {
+    id: string;
+    name: string;
+    code: string;
+    manager?: ClassroomManager;
+  } | null;
+  taskStatus: AssignmentTaskStatus;
+  activeAttemptId: string | null;
+  bestScore: number | null;
+  lastSubmittedAt: string | null;
+}
+
+export interface StudentAssignmentsResponse {
+  summary: {
+    total: number;
+    todo: number;
+    inProgress: number;
+    completed: number;
+    overdue: number;
+    upcoming: number;
+  };
+  items: StudentAssignmentItem[];
 }
 
 export function loginWithPassword(email: string, password: string) {
@@ -216,5 +259,83 @@ export function removeClassroomMember(
 export function listClassroomExams(token: string, classroomId: string) {
   return apiRequest<ClassroomExamItem[]>(`/classrooms/${classroomId}/exams`, {
     token,
+  });
+}
+
+export function listPublicExams(token: string) {
+  return apiRequest<ClassroomExamItem[]>('/exams', { token });
+}
+
+export function createClassroomExam(
+  token: string,
+  payload: {
+    title: string;
+    description?: string;
+    durationMinutes: number;
+    maxAttempts?: number;
+    accessCode?: string;
+    classroomId: string;
+  },
+) {
+  return apiRequest<ClassroomExamItem>('/exams', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function assignExamToClassroom(
+  token: string,
+  classroomId: string,
+  examId: string,
+) {
+  return apiRequest<ClassroomExamItem>(
+    `/classrooms/${classroomId}/exams/${examId}/assign`,
+    {
+      method: 'PATCH',
+      token,
+    },
+  );
+}
+
+export function unassignExamFromClassroom(
+  token: string,
+  classroomId: string,
+  examId: string,
+) {
+  return apiRequest<ClassroomExamItem>(
+    `/classrooms/${classroomId}/exams/${examId}/assign`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
+}
+
+export function listMyAssignments(
+  token: string,
+  params?: { classroomId?: string; taskStatus?: AssignmentTaskStatus },
+) {
+  const search = new URLSearchParams();
+  if (params?.classroomId) search.set('classroomId', params.classroomId);
+  if (params?.taskStatus) search.set('taskStatus', params.taskStatus);
+  const qs = search.toString() ? `?${search.toString()}` : '';
+  return apiRequest<StudentAssignmentsResponse>(`/exams/assignments${qs}`, {
+    token,
+  });
+}
+
+export function updateMyProfile(
+  token: string,
+  payload: {
+    fullName?: string;
+    workplace?: string | null;
+    currentResidence?: string | null;
+  },
+) {
+  return apiRequest<AuthUser>('/users/me', {
+    method: 'PATCH',
+    token,
+    body: payload,
   });
 }
