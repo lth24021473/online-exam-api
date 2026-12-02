@@ -306,6 +306,61 @@ export class ClassroomsController {
       req.user.id,
       req.user.role as Role,
     );
-    return this.examsService.findByClassroom(id, req.user.role as Role);
+    return this.examsService.findByClassroom(
+      id,
+      req.user.role as Role,
+      req.user.id,
+    );
+  }
+
+  @Patch(':id/exams/:examId/assign')
+  @Roles(Role.EXAM_MANAGER, Role.ADMIN)
+  @ApiOperation({
+    summary: '[EXAM_MANAGER/ADMIN] Giao một đề thi có sẵn vào lớp học',
+  })
+  @ApiOkResponse({ description: 'Đã giao đề thi vào lớp học' })
+  @ApiNotFoundResponse({ description: 'Lớp học hoặc đề thi không tồn tại' })
+  @ApiForbiddenResponse({
+    description: 'Bạn không sở hữu đề thi hoặc không quản lý lớp học này',
+  })
+  assignExam(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Param('examId', ParseObjectIdPipe) examId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.examsService.assignToClassroom(
+      examId,
+      id,
+      req.user.id,
+      req.user.role as Role,
+    );
+  }
+
+  @Delete(':id/exams/:examId/assign')
+  @Roles(Role.EXAM_MANAGER, Role.ADMIN)
+  @ApiOperation({
+    summary: '[EXAM_MANAGER/ADMIN] Gỡ đề thi khỏi lớp học (chuyển về đề công khai)',
+  })
+  @ApiOkResponse({ description: 'Đã gỡ đề thi khỏi lớp học' })
+  @ApiNotFoundResponse({ description: 'Lớp học hoặc đề thi không tồn tại' })
+  @ApiForbiddenResponse({
+    description: 'Bạn không sở hữu đề thi hoặc không quản lý lớp học này',
+  })
+  async unassignExam(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Param('examId', ParseObjectIdPipe) examId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    await this.classroomsService.assertAccess(
+      id,
+      req.user.id,
+      req.user.role as Role,
+    );
+    return this.examsService.assignToClassroom(
+      examId,
+      null,
+      req.user.id,
+      req.user.role as Role,
+    );
   }
 }

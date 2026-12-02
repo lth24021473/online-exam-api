@@ -8,7 +8,9 @@ import {
   type ClassroomMemberStatus,
   type JoinedClassroomItem,
   approveClassroomMember,
+  assignExamToClassroom,
   createClassroom,
+  createClassroomExam,
   deleteClassroom,
   getCurrentUser,
   joinClassroom,
@@ -17,10 +19,12 @@ import {
   listClassroomMembers,
   listJoinedClassrooms,
   listManagedClassrooms,
+  listPublicExams,
   loginWithPassword,
   regenerateClassroomCode,
   rejectClassroomMember,
   removeClassroomMember,
+  unassignExamFromClassroom,
   updateClassroom,
 } from '../lib/classrooms.api';
 
@@ -95,6 +99,15 @@ export function ClassesPage() {
   const [editRequireApproval, setEditRequireApproval] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
+  // Task 15: Classroom exam assignment state
+  const [publicExams, setPublicExams] = useState<ClassroomExamItem[]>([]);
+  const [selectedAssignExamId, setSelectedAssignExamId] = useState('');
+  const [assigningExam, setAssigningExam] = useState(false);
+  const [newExamTitle, setNewExamTitle] = useState('');
+  const [newExamDuration, setNewExamDuration] = useState('45');
+  const [newExamMaxAttempts, setNewExamMaxAttempts] = useState('1');
+  const [creatingExam, setCreatingExam] = useState(false);
+
   const canManageAny =
     user?.role === 'EXAM_MANAGER' || user?.role === 'ADMIN';
   const isSelectedManager =
@@ -143,12 +156,14 @@ export function ClassesPage() {
       try {
         const statusParam =
           isManager && filter !== 'ALL' ? filter : undefined;
-        const [memberList, examList] = await Promise.all([
+        const [memberList, examList, availablePublicExams] = await Promise.all([
           listClassroomMembers(activeToken, classroom.id, statusParam),
           listClassroomExams(activeToken, classroom.id),
+          isManager ? listPublicExams(activeToken) : Promise.resolve([]),
         ]);
         setMembers(memberList);
         setExams(examList);
+        setPublicExams(availablePublicExams);
       } catch (err) {
         showError(err, 'Không thể tải thông tin chi tiết lớp học');
       } finally {
@@ -402,6 +417,72 @@ export function ClassesPage() {
       setNotice({ type: 'ok', text: `Đã sao chép mã lớp ${code}` });
     } catch {
       setNotice({ type: 'ok', text: `Mã lớp: ${code}` });
+    }
+  };
+
+  const handleAssignExistingExam = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token || !selected || !user || !selectedAssignExamId) return;
+    setAssigningExam(true);
+    setNotice(null);
+    try {
+      await assignExamToClassroom(token, selected.id, selectedAssignExamId);
+      setSelectedAssignExamId('');
+      setNotice({ type: 'ok', text: 'Đã giao đề thi vào lớp học' });
+      await Promise.all([
+        loadClassroomDetails(token, selected, memberFilter, isSelectedManager),
+        loadClassrooms(token, user),
+      ]);
+    } catch (err) {
+      showError(err, 'Không thể giao đề thi vào lớp');
+    } finally {
+      setAssigningExam(false);
+    }
+  };
+
+  const handleCreateClassroomExam = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token || !selected || !user) return;
+    setCreatingExam(true);
+    setNotice(null);
+    try {
+      const created = await createClassroomExam(token, {
+        title: newExamTitle.trim(),
+        durationMinutes: Math.max(1, Number(newExamDuration) || 45),
+        maxAttempts: Math.max(1, Number(newExamMaxAttempts) || 1),
+        classroomId: selected.id,
+      });
+      setNewExamTitle('');
+      setNotice({
+        type: 'ok',
+        text: `Đã tạo đề thi "${created.title}" (DRAFT) riêng cho lớp ${selected.name}`,
+      });
+      await Promise.all([
+        loadClassroomDetails(token, selected, memberFilter, isSelectedManager),
+        loadClassrooms(token, user),
+      ]);
+    } catch (err) {
+      showError(err, 'Không thể tạo đề thi cho lớp');
+    } finally {
+      setCreatingExam(false);
+    }
+  };
+
+  const handleUnassignExam = async (examId: string) => {
+    if (!token || !selected || !user) return;
+    setNotice(null);
+    try {
+      await unassignExamFromClassroom(token, selected.id, examId);
+      setNotice({
+        type: 'ok',
+        text: 'Đã gỡ đề thi khỏi lớp (chuyển về đề công khai)',
+      });
+      await Promise.all([
+        loadClassroomDetails(token, selected, memberFilter, isSelectedManager),
+        loadClassrooms(token, user),
+      ]);
+    } catch (err) {
+      showError(err, 'Không thể gỡ đề thi khỏi lớp');
     }
   };
 
@@ -835,7 +916,94 @@ export function ClassesPage() {
           )}
 
           {detailTab === 'exams' && (
-            <div>
+            <div className="classes-layout">
+              {isSelectedManager && (
+                <div className="grid-two">
+                  <form
+                    className="form-stack sub-panel"
+                    onSubmit={(e) => void handleCreateClassroomExam(e)}
+                  >
+                    <strong>Tạo đề thi mới riêng cho lớp</strong>
+                    <label className="field">
+                      <span>Tiêu đề đề thi</span>
+                      <input
+                        type="text"
+                        required
+                        maxLength={200}
+                        value={newExamTitle}
+                        onChange={(e) => setNewExamTitle(e.target.value)}
+                        placeholder="VD: Kiểm tra 15 phút Chương 1"
+                      />
+                    </label>
+                    <div className="row-gap">
+                      <label className="field" style={{ flex: 1 }}>
+                        <span>Thời lượng (phút)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          required
+                          value={newExamDuration}
+                          onChange={(e) => setNewExamDuration(e.target.value)}
+                        />
+                      </label>
+                      <label className="field" style={{ flex: 1 }}>
+                        <span>Số lượt tối đa</span>
+                        <input
+                          type="number"
+                          min={1}
+                          required
+                          value={newExamMaxAttempts}
+                          onChange={(e) =>
+                            setNewExamMaxAttempts(e.target.value)
+                          }
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={creatingExam}
+                    >
+                      {creatingExam ? 'Đang tạo...' : 'Tạo đề riêng cho lớp'}
+                    </button>
+                  </form>
+
+                  <form
+                    className="form-stack sub-panel"
+                    onSubmit={(e) => void handleAssignExistingExam(e)}
+                  >
+                    <strong>Giao đề thi có sẵn vào lớp</strong>
+                    <p className="muted small">
+                      Chọn đề thi công khai bạn đang sở hữu để cô lập vào lớp
+                      này.
+                    </p>
+                    <label className="field">
+                      <span>Chọn đề thi</span>
+                      <select
+                        value={selectedAssignExamId}
+                        onChange={(e) =>
+                          setSelectedAssignExamId(e.target.value)
+                        }
+                      >
+                        <option value="">-- Chọn đề thi --</option>
+                        {publicExams.map((exam) => (
+                          <option key={exam.id} value={exam.id}>
+                            {exam.title} ({exam.status})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={assigningExam || !selectedAssignExamId}
+                    >
+                      {assigningExam ? 'Đang giao...' : 'Giao vào lớp'}
+                    </button>
+                  </form>
+                </div>
+              )}
+
               {detailLoading ? (
                 <p className="muted">Đang tải đề thi...</p>
               ) : exams.length === 0 ? (
@@ -847,10 +1015,29 @@ export function ClassesPage() {
                       <div>
                         <strong>{exam.title}</strong>
                         <div className="muted small">
-                          Thời gian: {exam.durationMinutes} phút
+                          Thời gian: {exam.durationMinutes} phút ·{' '}
+                          {exam._count?.questions ?? 0} câu hỏi
+                          {typeof exam.attemptsUsed === 'number' && (
+                            <>
+                              {' '}
+                              · Lượt làm: {exam.attemptsUsed}/
+                              {exam.maxAttempts ?? 1}
+                            </>
+                          )}
                         </div>
                       </div>
-                      <span className="badge badge-info">{exam.status}</span>
+                      <div className="row-gap">
+                        <span className="badge badge-info">{exam.status}</span>
+                        {isSelectedManager && (
+                          <button
+                            type="button"
+                            className="btn-danger"
+                            onClick={() => void handleUnassignExam(exam.id)}
+                          >
+                            Gỡ khỏi lớp
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

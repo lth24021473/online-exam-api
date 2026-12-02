@@ -258,7 +258,7 @@ flowchart TD
 
 | **`TASK-14`** | Quản lý Lớp học (Classrooms & Members) | ✅ **Hoàn thành** | Đã nghiệm thu (Mã lớp 6 ký tự, mật khẩu lớp bcrypt, chế độ duyệt thành viên `PENDING`/`APPROVED`/`REJECTED`, cập nhật & đổi mã lớp, giao diện `/classes`) |
 
-| **`TASK-15`** | Giao Đề thi theo Lớp (Assignments & Tasks) | ⏳ *Tự làm song song* | Tab Nhiệm vụ trong Profile, đề thi cô lập theo lớp |
+| **`TASK-15`** | Giao Đề thi theo Lớp (Assignments & Tasks) | ✅ **Hoàn thành** | Đã nghiệm thu (API `GET /exams/assignments` tổng hợp nhiệm vụ học sinh theo lớp đã duyệt, `PATCH/DELETE /classrooms/:id/exams/:examId/assign`, cô lập đề thi theo lớp, Tab Nhiệm vụ trong `/profile` & giao đề trong `/classes`) |
 
 | **`TASK-16`** | Giám sát Phòng thi Trực tiếp (WebSocket) | ⏳ *Tự làm song song* | Socket.io Live Proctoring, trạng thái realtime |
 

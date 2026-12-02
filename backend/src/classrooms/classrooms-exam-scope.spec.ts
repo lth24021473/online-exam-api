@@ -346,6 +346,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
       expect(mockExamsService.findByClassroom).toHaveBeenCalledWith(
         '507f1f77bcf86cd799439011',
         Role.STUDENT,
+        '507f1f77bcf86cd799439013',
       );
       expect(exams).toEqual([{ id: '507f1f77bcf86cd799439015', title: 'Math 1' }]);
     });

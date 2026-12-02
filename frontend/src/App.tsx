@@ -7,6 +7,7 @@ import {
   getHealthLive,
 } from './lib/api';
 import { ClassesPage } from './pages/ClassesPage';
+import { ProfilePage } from './pages/ProfilePage';
 
 type ConnectionState =
   | { status: 'loading' }
@@ -17,10 +18,12 @@ type ConnectionState =
     }
   | { status: 'error'; message: string };
 
-type RoutePath = '/' | '/classes';
+type RoutePath = '/' | '/classes' | '/profile';
 
 function resolveRoute(pathname: string): RoutePath {
-  return pathname.startsWith('/classes') ? '/classes' : '/';
+  if (pathname.startsWith('/classes')) return '/classes';
+  if (pathname.startsWith('/profile')) return '/profile';
+  return '/';
 }
 
 export function App() {
@@ -79,6 +82,13 @@ export function App() {
           >
             Lớp học (/classes)
           </button>
+          <button
+            type="button"
+            className={route === '/profile' ? 'nav-btn active' : 'nav-btn'}
+            onClick={() => navigate('/profile')}
+          >
+            Hồ sơ &amp; Nhiệm vụ (/profile)
+          </button>
           <a
             className="link-btn"
             href="/docs"
@@ -92,6 +102,8 @@ export function App() {
 
       {route === '/classes' ? (
         <ClassesPage />
+      ) : route === '/profile' ? (
+        <ProfilePage />
       ) : (
         <main className="card">
           <h1 className="title">Online Exam Frontend</h1>
@@ -135,6 +147,12 @@ export function App() {
               onClick={() => navigate('/classes')}
             >
               Mở Quản lý Lớp học (/classes)
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+            >
+              Mở Nhiệm vụ trong Hồ sơ (/profile)
             </button>
             <button type="button" onClick={() => void checkConnection()}>
               Kiểm tra lại kết nối
