@@ -7,6 +7,7 @@ import {
   getHealthLive,
 } from './lib/api';
 import { ClassesPage } from './pages/ClassesPage';
+import { LiveProctoringPage } from './pages/LiveProctoringPage';
 import { ProfilePage } from './pages/ProfilePage';
 
 type ConnectionState =
@@ -18,25 +19,36 @@ type ConnectionState =
     }
   | { status: 'error'; message: string };
 
-type RoutePath = '/' | '/classes' | '/profile';
+type RouteMatch =
+  | { page: 'home' }
+  | { page: 'classes' }
+  | { page: 'profile' }
+  | { page: 'live'; examId: string | null };
 
-function resolveRoute(pathname: string): RoutePath {
-  if (pathname.startsWith('/classes')) return '/classes';
-  if (pathname.startsWith('/profile')) return '/profile';
-  return '/';
+function resolveRoute(pathname: string): RouteMatch {
+  const liveMatch = /^\/manage\/exams\/([^/]+)\/live\/?$/.exec(pathname);
+  if (liveMatch) {
+    return { page: 'live', examId: liveMatch[1] };
+  }
+  if (pathname.startsWith('/manage/exams/live')) {
+    return { page: 'live', examId: null };
+  }
+  if (pathname.startsWith('/classes')) return { page: 'classes' };
+  if (pathname.startsWith('/profile')) return { page: 'profile' };
+  return { page: 'home' };
 }
 
 export function App() {
-  const [route, setRoute] = useState<RoutePath>(() =>
+  const [route, setRoute] = useState<RouteMatch>(() =>
     resolveRoute(window.location.pathname),
   );
   const [state, setState] = useState<ConnectionState>({ status: 'loading' });
 
-  const navigate = useCallback((target: RoutePath) => {
-    if (window.location.pathname !== target) {
-      window.history.pushState({}, '', target);
+  const navigate = useCallback((targetPath: string) => {
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
     }
-    setRoute(target);
+    setRoute(resolveRoute(targetPath));
   }, []);
 
   useEffect(() => {
@@ -70,24 +82,31 @@ export function App() {
         <nav className="nav-links">
           <button
             type="button"
-            className={route === '/' ? 'nav-btn active' : 'nav-btn'}
+            className={route.page === 'home' ? 'nav-btn active' : 'nav-btn'}
             onClick={() => navigate('/')}
           >
             Trạng thái hệ thống
           </button>
           <button
             type="button"
-            className={route === '/classes' ? 'nav-btn active' : 'nav-btn'}
+            className={route.page === 'classes' ? 'nav-btn active' : 'nav-btn'}
             onClick={() => navigate('/classes')}
           >
             Lớp học (/classes)
           </button>
           <button
             type="button"
-            className={route === '/profile' ? 'nav-btn active' : 'nav-btn'}
+            className={route.page === 'profile' ? 'nav-btn active' : 'nav-btn'}
             onClick={() => navigate('/profile')}
           >
             Hồ sơ &amp; Nhiệm vụ (/profile)
+          </button>
+          <button
+            type="button"
+            className={route.page === 'live' ? 'nav-btn active' : 'nav-btn'}
+            onClick={() => navigate('/manage/exams/live')}
+          >
+            Giám sát trực tiếp
           </button>
           <a
             className="link-btn"
@@ -100,10 +119,15 @@ export function App() {
         </nav>
       </header>
 
-      {route === '/classes' ? (
+      {route.page === 'classes' ? (
         <ClassesPage />
-      ) : route === '/profile' ? (
+      ) : route.page === 'profile' ? (
         <ProfilePage />
+      ) : route.page === 'live' ? (
+        <LiveProctoringPage
+          examId={route.examId}
+          onSelectExamId={(id) => navigate(`/manage/exams/${id}/live`)}
+        />
       ) : (
         <main className="card">
           <h1 className="title">Online Exam Frontend</h1>
@@ -148,23 +172,18 @@ export function App() {
             >
               Mở Quản lý Lớp học (/classes)
             </button>
+            <button type="button" onClick={() => navigate('/profile')}>
+              Mở Nhiệm vụ trong Hồ sơ (/profile)
+            </button>
             <button
               type="button"
-              onClick={() => navigate('/profile')}
+              onClick={() => navigate('/manage/exams/live')}
             >
-              Mở Nhiệm vụ trong Hồ sơ (/profile)
+              Giám sát phòng thi (/manage/exams/:id/live)
             </button>
             <button type="button" onClick={() => void checkConnection()}>
               Kiểm tra lại kết nối
             </button>
-            <a
-              className="link-btn"
-              href={`${API_BASE_URL}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Xem JSON ({API_BASE_URL})
-            </a>
           </div>
         </main>
       )}
