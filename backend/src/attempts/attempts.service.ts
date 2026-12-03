@@ -29,6 +29,7 @@ import {
 } from './attempt-paper';
 import { ClassroomsService } from '../classrooms/classrooms.service';
 import { ExamCacheService } from '../exams/exam-cache.service';
+import { ExamProctorService } from '../proctoring/exam-proctor.service';
 
 export { MAX_SCORE };
 
@@ -62,6 +63,9 @@ export class AttemptsService {
     private readonly examCache?: ExamCacheService,
     @Optional()
     private readonly classroomsService?: ClassroomsService,
+    @Optional()
+    @Inject(forwardRef(() => ExamProctorService))
+    private readonly proctorService?: ExamProctorService,
   ) {}
 
   async start(
@@ -159,6 +163,14 @@ export class AttemptsService {
         attempt.examId,
         attempt.deadlineAt,
       );
+      this.proctorService?.notifyAttemptStarted({
+        examId: attempt.examId,
+        attemptId: attempt.id,
+        userId: attempt.userId,
+        totalQuestions: attempt.totalQuestions,
+        startedAt: attempt.startedAt,
+        deadlineAt: attempt.deadlineAt,
+      });
     }
 
     return { resumed, ...(await this.buildSession(attempt, exam)) };
@@ -396,6 +408,14 @@ export class AttemptsService {
 
     await this.attemptExpiry?.cancelExpiry(finalized.id);
     this.triggerLeaderboardUpdate(finalized);
+    this.proctorService?.notifyAttemptSubmitted({
+      examId: finalized.examId,
+      attemptId: finalized.id,
+      userId: finalized.userId,
+      terminatedReason: finalized.terminatedReason,
+      submittedAt: finalized.submittedAt,
+      score: finalized.score,
+    });
 
     return finalized;
   }
@@ -477,8 +497,11 @@ export class AttemptsService {
 
     let submitted = false;
     let result: any = null;
+    const attempt =
+      res.shouldTerminate || this.proctorService
+        ? await this.repo.findById(attemptId)
+        : null;
     if (res.shouldTerminate) {
-      const attempt = await this.repo.findById(attemptId);
       if (attempt) {
         const finalized =
           attempt.status === AttemptStatus.IN_PROGRESS
@@ -489,6 +512,21 @@ export class AttemptsService {
           result = await this.buildResult(finalized);
         }
       }
+    }
+
+    if (attempt && this.proctorService) {
+      this.proctorService.notifyViolation({
+        id: res.violation.id,
+        attemptId,
+        examId: attempt.examId,
+        userId,
+        type: res.violation.type,
+        detail: res.violation.detail ?? null,
+        violationCount: res.violationCount,
+        maxViolations: res.maxViolations,
+        terminated: res.shouldTerminate,
+        createdAt: res.violation.createdAt.toISOString(),
+      });
     }
 
     return {

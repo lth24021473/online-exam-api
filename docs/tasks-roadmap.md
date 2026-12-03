@@ -260,7 +260,7 @@ flowchart TD
 
 | **`TASK-15`** | Giao Đề thi theo Lớp (Assignments & Tasks) | ✅ **Hoàn thành** | Đã nghiệm thu (API `GET /exams/assignments` tổng hợp nhiệm vụ học sinh theo lớp đã duyệt, `PATCH/DELETE /classrooms/:id/exams/:examId/assign`, cô lập đề thi theo lớp, Tab Nhiệm vụ trong `/profile` & giao đề trong `/classes`) |
 
-| **`TASK-16`** | Giám sát Phòng thi Trực tiếp (WebSocket) | ⏳ *Tự làm song song* | Socket.io Live Proctoring, trạng thái realtime |
+| **`TASK-16`** | Giám sát Phòng thi Trực tiếp (WebSocket) | ✅ **Hoàn thành** | Đã nghiệm thu (`ExamProctorGateway` Socket.io `/proctoring`, heartbeat, sự kiện vi phạm & nộp bài realtime, `GET /exams/:id/live`, Dashboard giám thị `/manage/exams/:id/live`) |
 
 | **`TASK-17`** | Xuất Bảng điểm Excel & Import Đề Word/Excel | ⏳ *Tự làm song song* | `exceljs`, `mammoth` nạp nhanh 50 câu trắc nghiệm |
 
