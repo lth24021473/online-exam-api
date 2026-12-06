@@ -3,6 +3,7 @@ import { AuthSecurityModule } from '../auth/auth-security.module';
 import { ClassroomsModule } from '../classrooms/classrooms.module';
 import { PrismaModule } from '../database/prisma.module';
 import { ExamCacheService } from './exam-cache.service';
+import { ExamImportExportService } from './exam-import-export.service';
 import { ExamsController } from './exams.controller';
 import { ExamsService } from './exams.service';
 import { ExamLeaderboardService } from './materialized-views/exam-leaderboard.service';
@@ -14,7 +15,17 @@ import { ExamLeaderboardService } from './materialized-views/exam-leaderboard.se
     forwardRef(() => ClassroomsModule),
   ],
   controllers: [ExamsController],
-  providers: [ExamsService, ExamCacheService, ExamLeaderboardService],
-  exports: [ExamsService, ExamCacheService, ExamLeaderboardService],
+  providers: [
+    ExamsService,
+    ExamCacheService,
+    ExamLeaderboardService,
+    ExamImportExportService,
+  ],
+  exports: [
+    ExamsService,
+    ExamCacheService,
+    ExamLeaderboardService,
+    ExamImportExportService,
+  ],
 })
 export class ExamsModule {}

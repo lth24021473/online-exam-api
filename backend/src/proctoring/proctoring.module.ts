@@ -12,4 +12,4 @@ import { ProctoringController } from './proctoring.controller';
   providers: [ExamProctorService, ExamProctorGateway],
   exports: [ExamProctorService, ExamProctorGateway],
 })
-export class ProctoringModule {}
+export class ProctoringModule { }

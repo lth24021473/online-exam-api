@@ -7,6 +7,7 @@ import {
   getHealthLive,
 } from './lib/api';
 import { ClassesPage } from './pages/ClassesPage';
+import { ExamToolsPage } from './pages/ExamToolsPage';
 import { LiveProctoringPage } from './pages/LiveProctoringPage';
 import { ProfilePage } from './pages/ProfilePage';
 
@@ -23,7 +24,8 @@ type RouteMatch =
   | { page: 'home' }
   | { page: 'classes' }
   | { page: 'profile' }
-  | { page: 'live'; examId: string | null };
+  | { page: 'live'; examId: string | null }
+  | { page: 'tools' };
 
 function resolveRoute(pathname: string): RouteMatch {
   const liveMatch = /^\/manage\/exams\/([^/]+)\/live\/?$/.exec(pathname);
@@ -32,6 +34,9 @@ function resolveRoute(pathname: string): RouteMatch {
   }
   if (pathname.startsWith('/manage/exams/live')) {
     return { page: 'live', examId: null };
+  }
+  if (pathname.startsWith('/manage/exams/tools')) {
+    return { page: 'tools' };
   }
   if (pathname.startsWith('/classes')) return { page: 'classes' };
   if (pathname.startsWith('/profile')) return { page: 'profile' };
@@ -108,6 +113,13 @@ export function App() {
           >
             Giám sát trực tiếp
           </button>
+          <button
+            type="button"
+            className={route.page === 'tools' ? 'nav-btn active' : 'nav-btn'}
+            onClick={() => navigate('/manage/exams/tools')}
+          >
+            Xuất Excel / Import Đề
+          </button>
           <a
             className="link-btn"
             href="/docs"
@@ -128,6 +140,8 @@ export function App() {
           examId={route.examId}
           onSelectExamId={(id) => navigate(`/manage/exams/${id}/live`)}
         />
+      ) : route.page === 'tools' ? (
+        <ExamToolsPage />
       ) : (
         <main className="card">
           <h1 className="title">Online Exam Frontend</h1>
