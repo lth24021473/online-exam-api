@@ -5,14 +5,17 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   Patch,
   Post,
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
@@ -30,6 +33,7 @@ import type { AuthenticatedRequest } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { ExamsService } from './exams.service';
+import { ExamImportExportService } from './exam-import-export.service';
 import { CreateExamDto } from './dto/create-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
 import { ReopenExamDto } from './dto/reopen-exam.dto';
@@ -42,7 +46,11 @@ import { ParseObjectIdPipe } from '../attempts/parse-object-id.pipe';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('exams')
 export class ExamsController {
-  constructor(private readonly examsService: ExamsService) {}
+  constructor(
+    private readonly examsService: ExamsService,
+    @Optional()
+    private readonly importExportService?: ExamImportExportService,
+  ) {}
 
   @Post()
   @Roles(Role.EXAM_MANAGER, Role.ADMIN)
@@ -80,6 +88,52 @@ export class ExamsController {
     @Query() query?: ListAssignmentsQueryDto,
   ) {
     return this.examsService.listStudentAssignments(req.user.id, query);
+  }
+
+  @Get('import-template')
+  @Roles(Role.EXAM_MANAGER, Role.ADMIN)
+  @ApiOperation({
+    summary: '[EXAM_MANAGER/ADMIN] Tải file Excel mẫu để nhập nhanh câu hỏi',
+  })
+  @ApiOkResponse({ description: 'File Excel mẫu (.xlsx)' })
+  async downloadImportTemplate(@Res() res: Response) {
+    const { buffer, fileName } =
+      await this.importExportService!.generateQuestionTemplateExcel();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.send(buffer);
+  }
+
+  @Get(':id/results/export')
+  @Roles(Role.EXAM_MANAGER, Role.ADMIN)
+  @ApiOperation({
+    summary: '[EXAM_MANAGER/ADMIN] Xuất bảng điểm và thống kê đề thi ra file Excel (.xlsx)',
+  })
+  @ApiOkResponse({ description: 'File Excel bảng điểm (.xlsx)' })
+  @ApiForbiddenResponse({
+    description: 'Not the exam owner or insufficient role',
+  })
+  @ApiNotFoundResponse({ description: 'Exam not found' })
+  async exportResultsExcel(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName } =
+      await this.importExportService!.exportResultsExcel(
+        id,
+        req.user.id,
+        req.user.role as Role,
+      );
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.send(buffer);
   }
 
   @Get(':id/results')

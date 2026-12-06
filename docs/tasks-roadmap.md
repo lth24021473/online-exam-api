@@ -262,7 +262,7 @@ flowchart TD
 
 | **`TASK-16`** | Giám sát Phòng thi Trực tiếp (WebSocket) | ✅ **Hoàn thành** | Đã nghiệm thu (`ExamProctorGateway` Socket.io `/proctoring`, heartbeat, sự kiện vi phạm & nộp bài realtime, `GET /exams/:id/live`, Dashboard giám thị `/manage/exams/:id/live`) |
 
-| **`TASK-17`** | Xuất Bảng điểm Excel & Import Đề Word/Excel | ⏳ *Tự làm song song* | `exceljs`, `mammoth` nạp nhanh 50 câu trắc nghiệm |
+| **`TASK-17`** | Xuất Bảng điểm Excel & Import Đề Word/Excel | ✅ **Hoàn thành** | Đã nghiệm thu (`exceljs` xuất báo cáo `.xlsx` 2 sheet & file mẫu, `mammoth` + `exceljs` nạp nhanh 50+ câu trắc nghiệm từ `.docx`/`.xlsx` vào đề DRAFT, giao diện xuất Excel & modal kéo thả file `/manage/exams/tools`) |
 
 
 
