@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { ExamStatus, Role } from '@prisma/client';
+import { ClassroomMemberStatus, ExamStatus, Role } from '@prisma/client';
 import { ClassroomsController } from './classrooms.controller';
 import {
   ClassroomsService,
@@ -218,12 +218,17 @@ describe('Classrooms & Exam Scope Isolation', () => {
     beforeEach(() => {
       mockClassroomsService = {
         create: jest.fn(),
+        updateClassroom: jest.fn(),
+        regenerateCode: jest.fn(),
         findManaged: jest.fn(),
         findJoined: jest.fn(),
         join: jest.fn(),
         findById: jest.fn(),
         assertAccess: jest.fn(),
         findMembers: jest.fn(),
+        approveMember: jest.fn(),
+        rejectMember: jest.fn(),
+        leaveClassroom: jest.fn(),
         removeMember: jest.fn(),
         deleteClassroom: jest.fn(),
       };
@@ -341,6 +346,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
       expect(mockExamsService.findByClassroom).toHaveBeenCalledWith(
         '507f1f77bcf86cd799439011',
         Role.STUDENT,
+        '507f1f77bcf86cd799439013',
       );
       expect(exams).toEqual([{ id: '507f1f77bcf86cd799439015', title: 'Math 1' }]);
     });
@@ -388,6 +394,114 @@ describe('Classrooms & Exam Scope Isolation', () => {
       const pipe = new ParseObjectIdPipe();
       expect(pipe.transform('507f1f77bcf86cd799439011')).toBe('507f1f77bcf86cd799439011');
       expect(() => pipe.transform('invalid-id')).toThrow();
+    });
+
+    it('restricts STUDENT findMembers to APPROVED only while allowing manager to filter by status', async () => {
+      mockClassroomsService.assertAccess!.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        managerId: '507f1f77bcf86cd799439012',
+      } as any);
+      mockClassroomsService.findMembers!.mockResolvedValue([]);
+
+      const studentReq = {
+        user: { id: '507f1f77bcf86cd799439013', role: Role.STUDENT },
+      } as any;
+      await controller.findMembers('507f1f77bcf86cd799439011', studentReq, {
+        status: ClassroomMemberStatus.PENDING,
+      });
+
+      expect(mockClassroomsService.findMembers).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439011',
+        ClassroomMemberStatus.APPROVED,
+      );
+
+      const managerReq = {
+        user: { id: '507f1f77bcf86cd799439012', role: Role.EXAM_MANAGER },
+      } as any;
+      await controller.findMembers('507f1f77bcf86cd799439011', managerReq, {
+        status: ClassroomMemberStatus.PENDING,
+      });
+
+      expect(mockClassroomsService.findMembers).toHaveBeenLastCalledWith(
+        '507f1f77bcf86cd799439011',
+        ClassroomMemberStatus.PENDING,
+      );
+    });
+
+    it('delegates approveMember, rejectMember, leaveClassroom, updateClassroom, and regenerateCode', async () => {
+      const managerReq = {
+        user: { id: '507f1f77bcf86cd799439012', role: Role.EXAM_MANAGER },
+      } as any;
+      const studentReq = {
+        user: { id: '507f1f77bcf86cd799439013', role: Role.STUDENT },
+      } as any;
+
+      mockClassroomsService.approveMember!.mockResolvedValue({
+        userId: '507f1f77bcf86cd799439013',
+        status: ClassroomMemberStatus.APPROVED,
+      } as any);
+      mockClassroomsService.rejectMember!.mockResolvedValue({
+        userId: '507f1f77bcf86cd799439013',
+        status: ClassroomMemberStatus.REJECTED,
+      } as any);
+      mockClassroomsService.leaveClassroom!.mockResolvedValue({ count: 1 } as any);
+      mockClassroomsService.updateClassroom!.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        requireApproval: true,
+      } as any);
+      mockClassroomsService.regenerateCode!.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        code: 'XYZ234',
+      } as any);
+
+      await controller.approveMember(
+        '507f1f77bcf86cd799439011',
+        '507f1f77bcf86cd799439013',
+        managerReq,
+      );
+      expect(mockClassroomsService.approveMember).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439011',
+        '507f1f77bcf86cd799439013',
+        '507f1f77bcf86cd799439012',
+        Role.EXAM_MANAGER,
+      );
+
+      await controller.rejectMember(
+        '507f1f77bcf86cd799439011',
+        '507f1f77bcf86cd799439013',
+        managerReq,
+      );
+      expect(mockClassroomsService.rejectMember).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439011',
+        '507f1f77bcf86cd799439013',
+        '507f1f77bcf86cd799439012',
+        Role.EXAM_MANAGER,
+      );
+
+      await controller.leaveClassroom('507f1f77bcf86cd799439011', studentReq);
+      expect(mockClassroomsService.leaveClassroom).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439011',
+        '507f1f77bcf86cd799439013',
+      );
+
+      await controller.updateClassroom(
+        '507f1f77bcf86cd799439011',
+        { requireApproval: true },
+        managerReq,
+      );
+      expect(mockClassroomsService.updateClassroom).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439011',
+        { requireApproval: true },
+        '507f1f77bcf86cd799439012',
+        Role.EXAM_MANAGER,
+      );
+
+      await controller.regenerateCode('507f1f77bcf86cd799439011', managerReq);
+      expect(mockClassroomsService.regenerateCode).toHaveBeenCalledWith(
+        '507f1f77bcf86cd799439011',
+        '507f1f77bcf86cd799439012',
+        Role.EXAM_MANAGER,
+      );
     });
   });
 });

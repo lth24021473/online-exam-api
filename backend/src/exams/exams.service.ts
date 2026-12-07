@@ -11,6 +11,7 @@ import {
 import { ClassroomsService } from '../classrooms/classrooms.service';
 import {
   AttemptStatus,
+  ClassroomMemberStatus,
   ExamStatus,
   Prisma,
   QuestionType,
@@ -19,6 +20,10 @@ import {
 import { PrismaService } from '../database/prisma.service';
 import { CreateExamDto } from './dto/create-exam.dto';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
+import {
+  AssignmentTaskStatus,
+  ListAssignmentsQueryDto,
+} from './dto/list-assignments-query.dto';
 import { ReopenExamDto } from './dto/reopen-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
 import {
@@ -201,24 +206,39 @@ export class ExamsService {
           userId,
         },
       },
+      select: { id: true, status: true },
     });
-    return !!member;
+    if (!member) {
+      return false;
+    }
+    return (
+      member.status !== ClassroomMemberStatus.PENDING &&
+      member.status !== ClassroomMemberStatus.REJECTED
+    );
+  }
+
+  private async assertCanAssignClassroom(
+    classroomId: string,
+    managerId: string,
+    role?: Role,
+  ): Promise<void> {
+    const classroom = this.classroomsService
+      ? await this.classroomsService.findOwner(classroomId)
+      : await this.prisma.classroom.findUnique({
+          where: { id: classroomId },
+          select: { id: true, managerId: true },
+        });
+    if (!classroom) {
+      throw new NotFoundException('Lớp học không tồn tại');
+    }
+    if (role !== Role.ADMIN && classroom.managerId !== managerId) {
+      throw new ForbiddenException('Bạn không quản lý lớp học này');
+    }
   }
 
   async create(managerId: string, dto: CreateExamDto, role?: Role) {
     if (dto.classroomId) {
-      const classroom = this.classroomsService
-        ? await this.classroomsService.findOwner(dto.classroomId)
-        : await this.prisma.classroom.findUnique({
-            where: { id: dto.classroomId },
-            select: { id: true, managerId: true },
-          });
-      if (!classroom) {
-        throw new NotFoundException('Lớp học không tồn tại');
-      }
-      if (role !== Role.ADMIN && classroom.managerId !== managerId) {
-        throw new ForbiddenException('Bạn không quản lý lớp học này');
-      }
+      await this.assertCanAssignClassroom(dto.classroomId, managerId, role);
     }
 
     const opensAt = dto.opensAt ? new Date(dto.opensAt) : null;
@@ -331,6 +351,233 @@ export class ExamsService {
     return exams.map((exam) =>
       this.sanitizeExamForStudent(exam, statsMap.get(exam.id)),
     );
+  }
+
+  async listStudentAssignments(
+    userId: string,
+    query?: ListAssignmentsQueryDto,
+  ) {
+    const emptySummary = {
+      total: 0,
+      todo: 0,
+      inProgress: 0,
+      completed: 0,
+      overdue: 0,
+      upcoming: 0,
+    };
+
+    const memberships = await this.prisma.classroomMember.findMany({
+      where: { userId },
+      select: { classroomId: true, status: true },
+    });
+
+    let approvedClassroomIds = memberships
+      .filter(
+        (m) =>
+          m.status !== ClassroomMemberStatus.PENDING &&
+          m.status !== ClassroomMemberStatus.REJECTED,
+      )
+      .map((m) => m.classroomId);
+
+    if (query?.classroomId) {
+      approvedClassroomIds = approvedClassroomIds.filter(
+        (id) => id === query.classroomId,
+      );
+    }
+
+    if (approvedClassroomIds.length === 0) {
+      return { summary: emptySummary, items: [] };
+    }
+
+    const exams = await this.prisma.exam.findMany({
+      where: {
+        status: ExamStatus.PUBLISHED,
+        classroomId: { in: approvedClassroomIds },
+      },
+      orderBy: { publishedAt: 'desc' },
+      include: {
+        classroom: {
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            manager: {
+              select: {
+                id: true,
+                fullName: true,
+                email: true,
+                avatar: true,
+              },
+            },
+          },
+        },
+        _count: {
+          select: { questions: true },
+        },
+      },
+    });
+
+    if (exams.length === 0) {
+      return { summary: emptySummary, items: [] };
+    }
+
+    const attempts = this.prisma.attempt?.findMany
+      ? await this.prisma.attempt.findMany({
+          where: {
+            userId,
+            examId: { in: exams.map((exam) => exam.id) },
+            status: { in: [AttemptStatus.SUBMITTED, AttemptStatus.IN_PROGRESS] },
+          },
+          select: {
+            id: true,
+            examId: true,
+            status: true,
+            score: true,
+            submittedAt: true,
+            deadlineAt: true,
+          },
+        })
+      : [];
+
+    const nowMs = Date.now();
+    const attemptSummaryByExam = new Map<
+      string,
+      {
+        attemptsUsed: number;
+        hasActiveAttempt: boolean;
+        activeAttemptId: string | null;
+        bestScore: number | null;
+        lastSubmittedAt: Date | null;
+      }
+    >();
+
+    for (const attempt of attempts) {
+      const entry = attemptSummaryByExam.get(attempt.examId) ?? {
+        attemptsUsed: 0,
+        hasActiveAttempt: false,
+        activeAttemptId: null,
+        bestScore: null,
+        lastSubmittedAt: null,
+      };
+      if (attempt.status === AttemptStatus.SUBMITTED) {
+        entry.attemptsUsed += 1;
+        if (
+          typeof attempt.score === 'number' &&
+          (entry.bestScore === null || attempt.score > entry.bestScore)
+        ) {
+          entry.bestScore = attempt.score;
+        }
+        if (
+          attempt.submittedAt &&
+          (!entry.lastSubmittedAt ||
+            attempt.submittedAt.getTime() > entry.lastSubmittedAt.getTime())
+        ) {
+          entry.lastSubmittedAt = attempt.submittedAt;
+        }
+      } else if (
+        attempt.status === AttemptStatus.IN_PROGRESS &&
+        attempt.deadlineAt.getTime() > nowMs
+      ) {
+        entry.hasActiveAttempt = true;
+        entry.activeAttemptId = attempt.id;
+      }
+      attemptSummaryByExam.set(attempt.examId, entry);
+    }
+
+    const summary = { ...emptySummary };
+    const statusPriority: Record<AssignmentTaskStatus, number> = {
+      IN_PROGRESS: 0,
+      TODO: 1,
+      UPCOMING: 2,
+      COMPLETED: 3,
+      OVERDUE: 4,
+    };
+
+    const items = exams.map((exam) => {
+      const stats = attemptSummaryByExam.get(exam.id) ?? {
+        attemptsUsed: 0,
+        hasActiveAttempt: false,
+        activeAttemptId: null,
+        bestScore: null,
+        lastSubmittedAt: null,
+      };
+
+      let taskStatus: AssignmentTaskStatus;
+      if (stats.hasActiveAttempt) {
+        taskStatus = 'IN_PROGRESS';
+        summary.inProgress += 1;
+      } else if (stats.attemptsUsed > 0) {
+        taskStatus = 'COMPLETED';
+        summary.completed += 1;
+      } else if (exam.opensAt && exam.opensAt.getTime() > nowMs) {
+        taskStatus = 'UPCOMING';
+        summary.upcoming += 1;
+      } else if (exam.closesAt && exam.closesAt.getTime() < nowMs) {
+        taskStatus = 'OVERDUE';
+        summary.overdue += 1;
+      } else {
+        taskStatus = 'TODO';
+        summary.todo += 1;
+      }
+      summary.total += 1;
+
+      const sanitized = this.sanitizeExamForStudent(exam, {
+        attemptsUsed: stats.attemptsUsed,
+        hasActiveAttempt: stats.hasActiveAttempt,
+      });
+
+      return {
+        ...sanitized,
+        taskStatus,
+        activeAttemptId: stats.activeAttemptId,
+        bestScore: stats.bestScore,
+        lastSubmittedAt: stats.lastSubmittedAt,
+      };
+    });
+
+    items.sort((a, b) => {
+      const priorityDiff =
+        statusPriority[a.taskStatus] - statusPriority[b.taskStatus];
+      if (priorityDiff !== 0) return priorityDiff;
+      const aClose = a.closesAt ? a.closesAt.getTime() : Number.MAX_SAFE_INTEGER;
+      const bClose = b.closesAt ? b.closesAt.getTime() : Number.MAX_SAFE_INTEGER;
+      if (aClose !== bClose) return aClose - bClose;
+      const aPub = a.publishedAt ? a.publishedAt.getTime() : 0;
+      const bPub = b.publishedAt ? b.publishedAt.getTime() : 0;
+      return bPub - aPub;
+    });
+
+    const filteredItems = query?.taskStatus
+      ? items.filter((item) => item.taskStatus === query.taskStatus)
+      : items;
+
+    return {
+      summary,
+      items: filteredItems,
+    };
+  }
+
+  async assignToClassroom(
+    examId: string,
+    classroomId: string | null,
+    managerId: string,
+    role: Role,
+  ) {
+    const exam = await this.findOneOrFail(examId);
+    this.assertOwner(exam, managerId, role);
+
+    if (classroomId !== null) {
+      await this.assertCanAssignClassroom(classroomId, managerId, role);
+    }
+
+    const updateData: Prisma.ExamUpdateInput =
+      classroomId === null
+        ? { classroom: { disconnect: true } }
+        : { classroom: { connect: { id: classroomId } } };
+
+    const updated = await this.updateWithLock(examId, updateData, exam.status);
+    await this.examCache?.invalidate?.(examId);
+    return updated;
   }
 
   async findOne(id: string, userId: string, role: Role) {
@@ -500,6 +747,14 @@ export class ExamsService {
     }
     if (dto.maxViolations !== undefined) {
       updateData.maxViolations = dto.maxViolations;
+    }
+    if (dto.classroomId !== undefined) {
+      if (dto.classroomId === null) {
+        updateData.classroom = { disconnect: true };
+      } else {
+        await this.assertCanAssignClassroom(dto.classroomId, managerId, role);
+        updateData.classroom = { connect: { id: dto.classroomId } };
+      }
     }
 
     if (exam.status === ExamStatus.DRAFT) {

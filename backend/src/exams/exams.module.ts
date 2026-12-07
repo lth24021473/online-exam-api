@@ -4,6 +4,7 @@ import { ClassroomsModule } from '../classrooms/classrooms.module';
 import { PrismaModule } from '../database/prisma.module';
 import { QueueModule } from '../queue/queue.module';
 import { ExamCacheService } from './exam-cache.service';
+import { ExamImportExportService } from './exam-import-export.service';
 import { ExamsController } from './exams.controller';
 import { ExamsService } from './exams.service';
 import { ExamLeaderboardService } from './materialized-views/exam-leaderboard.service';
