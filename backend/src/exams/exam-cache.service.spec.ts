@@ -112,7 +112,7 @@ describe('ExamCacheService', () => {
     await expect(unconfigured.invalidate('exam-1')).resolves.toBeUndefined();
   });
 
-  it('invalidates both views at once', async () => {
+  it('invalidates both views and public exam list at once', async () => {
     const redis = createRedis();
     const service = new ExamCacheService(redis);
 
@@ -121,6 +121,7 @@ describe('ExamCacheService', () => {
     expect(redis.del).toHaveBeenCalledWith([
       'exam:student:exam-1',
       'exam:grading:exam-1',
+      'exam:published:public',
     ]);
   });
 
@@ -131,5 +132,66 @@ describe('ExamCacheService', () => {
     );
 
     await expect(service.getStudentExam('exam-1')).resolves.toBeNull();
+  });
+
+  it('caches and rehydrates public published exam list without leaking accessCode', async () => {
+    let stored: string | null = null;
+    const redis = createRedis({
+      set: jest.fn(async (_k: string, val: string) => {
+        stored = val;
+        return 'OK';
+      }),
+      get: jest.fn(async () => stored),
+    });
+    const service = new ExamCacheService(redis);
+
+    await service.setPublicPublishedExams([
+      {
+        ...view.exam,
+        accessCode: 'SECRET123',
+        _count: { questions: 20 },
+      },
+    ]);
+
+    expect(stored).toContain('"requiresAccessCode":true');
+    expect(stored).not.toContain('SECRET123');
+
+    const loaded = await service.getPublicPublishedExams();
+    expect(loaded).toHaveLength(1);
+    expect(loaded?.[0].publishedAt).toBeInstanceOf(Date);
+    expect(loaded?.[0].requiresAccessCode).toBe(true);
+    expect(loaded?.[0]._count.questions).toBe(20);
+  });
+
+  it('caches student attempt stats and recomputes active status against current time', async () => {
+    let stored: string | null = null;
+    const redis = createRedis({
+      set: jest.fn(async (_k: string, val: string) => {
+        stored = val;
+        return 'OK';
+      }),
+      get: jest.fn(async () => stored),
+    });
+    const service = new ExamCacheService(redis);
+
+    const futureDeadline = Date.now() + 60_000;
+    const pastDeadline = Date.now() - 10_000;
+    await service.setUserAttemptStats('student-1', {
+      'exam-active': { attemptsUsed: 0, activeDeadlineAt: futureDeadline },
+      'exam-expired': { attemptsUsed: 1, activeDeadlineAt: pastDeadline },
+    });
+
+    const stats = await service.getUserAttemptStats('student-1');
+    expect(stats?.get('exam-active')).toEqual({
+      attemptsUsed: 0,
+      hasActiveAttempt: true,
+    });
+    expect(stats?.get('exam-expired')).toEqual({
+      attemptsUsed: 1,
+      hasActiveAttempt: false,
+    });
+
+    await service.invalidateUserAttemptStats('student-1');
+    expect(redis.del).toHaveBeenCalledWith('user:exam-stats:student-1');
   });
 });

@@ -1,6 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
-import { setupAttemptInProgressIndex } from './mongo-indexes';
+import {
+  normalizePublicExamClassroomId,
+  setupAttemptInProgressIndex,
+} from './mongo-indexes';
 
 @Injectable()
 export class PrismaService
@@ -24,6 +27,21 @@ export class PrismaService
     } catch (error) {
       this.logger.warn(
         `Could not ensure the Attempt IN_PROGRESS index: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    try {
+      const normalized = await normalizePublicExamClassroomId(this);
+      if (normalized > 0) {
+        this.logger.log(
+          `Normalized classroomId=null on ${normalized} public Exam document(s)`,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Could not normalize Exam classroomId fields: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );

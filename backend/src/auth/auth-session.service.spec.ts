@@ -264,5 +264,32 @@ describe('AuthSessionService & JwtAuthGuard', () => {
       });
       expect(redis.del).toHaveBeenCalledWith(`user:auth:${USER_ID}`);
     });
+
+    it('uses single-RTT MGET for verifyAccessToken and rejects revoked tokens', async () => {
+      const prisma = createPrisma();
+      const mget = jest
+        .fn()
+        .mockResolvedValueOnce([
+          null,
+          JSON.stringify({
+            ...cachedSnapshot,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ])
+        .mockResolvedValueOnce(['1', null]);
+      const redis = createRedis({ mget });
+      const session = new AuthSessionService(jwtService, prisma, redis);
+      const { accessToken } = await session.issueTokens(baseUser);
+
+      const verified = await session.verifyAccessToken(accessToken);
+      expect(verified.user.id).toBe(USER_ID);
+      expect(mget).toHaveBeenCalledTimes(1);
+      expect(redis.get).not.toHaveBeenCalled();
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
+
+      await expect(session.verifyAccessToken(accessToken)).rejects.toThrow(
+        new UnauthorizedException('Token has been revoked'),
+      );
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   Injectable,
   Logger,
@@ -7,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis, { RedisOptions } from 'ioredis';
+import { parseRedisConnection } from './redis-connection.util';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 1000;
 const DEFAULT_PING_TIMEOUT_MS = 1500;
@@ -23,6 +25,7 @@ const DEFAULT_QUIT_TIMEOUT_MS = 1000;
 export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private readonly client: Redis | null;
+  private readonly scriptShas = new Map<string, string>();
   private connectPromise: Promise<void> | null = null;
 
   constructor(
@@ -35,13 +38,9 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const redisUrl = this.readOptionalString('REDIS_URL');
-    const redisHost = this.readOptionalString('REDIS_HOST');
-    const redisPort = this.readOptionalInt('REDIS_PORT');
-    const redisPassword = this.readOptionalString('REDIS_PASSWORD');
-    const redisDb = this.readOptionalInt('REDIS_DB');
+    const connection = parseRedisConnection(this.configService);
 
-    if (!redisUrl && !redisHost) {
+    if (!connection.isConfigured) {
       this.client = null;
       this.logger.warn(
         'Redis is not configured (neither REDIS_URL nor REDIS_HOST is set); Redis-backed features will fall back or report down',
@@ -57,19 +56,23 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       retryStrategy: () => null,
     };
 
-    if (redisUrl) {
-      this.client = new Redis(redisUrl, {
+    if (connection.url) {
+      this.client = new Redis(connection.url, {
         ...commonOptions,
-        ...(redisPassword !== undefined ? { password: redisPassword } : {}),
-        ...(redisDb !== undefined ? { db: redisDb } : {}),
+        ...(connection.password !== undefined
+          ? { password: connection.password }
+          : {}),
+        ...(connection.db !== undefined ? { db: connection.db } : {}),
       });
     } else {
       this.client = new Redis({
         ...commonOptions,
-        host: redisHost,
-        port: redisPort ?? 6379,
-        ...(redisPassword !== undefined ? { password: redisPassword } : {}),
-        ...(redisDb !== undefined ? { db: redisDb } : {}),
+        host: connection.host,
+        port: connection.port,
+        ...(connection.password !== undefined
+          ? { password: connection.password }
+          : {}),
+        ...(connection.db !== undefined ? { db: connection.db } : {}),
       });
     }
 
@@ -80,29 +83,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     client.on('error', (error: Error) => {
       this.logger.warn(`Redis client error: ${error.message}`);
     });
-  }
-
-  private readOptionalString(key: string): string | undefined {
-    const value = this.configService.get<unknown>(key);
-    if (typeof value !== 'string') {
-      return undefined;
-    }
-    const trimmed = value.trim();
-    return trimmed === '' ? undefined : trimmed;
-  }
-
-  private readOptionalInt(key: string): number | undefined {
-    const value = this.configService.get<unknown>(key);
-    if (typeof value === 'number' && Number.isInteger(value)) {
-      return value;
-    }
-    if (typeof value === 'string') {
-      const trimmed = value.trim();
-      if (/^-?\d+$/.test(trimmed)) {
-        return Number(trimmed);
-      }
-    }
-    return undefined;
   }
 
   isConfigured(): boolean {
@@ -167,6 +147,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async get(key: string): Promise<string | null> {
     return this.requireClient().get(key);
+  }
+
+  async mget(keys: string[]): Promise<Array<string | null>> {
+    if (keys.length === 0) {
+      return [];
+    }
+    return this.requireClient().mget(...keys);
   }
 
   async set(
@@ -249,6 +236,33 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async pttl(key: string): Promise<number> {
     return this.requireClient().pttl(key);
+  }
+
+  /**
+   * Executes a Lua script in a single round-trip via EVALSHA, falling back
+   * to EVAL automatically if Redis has not yet cached the script (NOSCRIPT).
+   */
+  async evalScript(
+    script: string,
+    keys: string[],
+    args: Array<string | number>,
+  ): Promise<unknown> {
+    const client = this.requireClient();
+    let sha = this.scriptShas.get(script);
+    if (!sha) {
+      sha = createHash('sha1').update(script).digest('hex');
+      this.scriptShas.set(script, sha);
+    }
+
+    try {
+      return await client.evalsha(sha, keys.length, ...keys, ...args);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes('NOSCRIPT')) {
+        throw error;
+      }
+      return client.eval(script, keys.length, ...keys, ...args);
+    }
   }
 
   async ttl(key: string): Promise<number> {

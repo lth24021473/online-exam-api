@@ -104,4 +104,25 @@ describe('RedisThrottlerStorage (TV1-05)', () => {
     expect(reset.isBlocked).toBe(false);
     expect(reset.totalHits).toBe(1);
   });
+
+  it('uses atomic evalScript in 1 RTT when available on RedisService', async () => {
+    const evalScript = jest.fn().mockResolvedValue([2, 45_000]);
+    const redis = createRedis({ evalScript });
+    const storage = new RedisThrottlerStorage(redis);
+
+    const record = await storage.increment('lua-key', 60_000, 5, 60_000, 'default');
+
+    expect(evalScript).toHaveBeenCalledWith(
+      expect.stringContaining('INCR'),
+      ['throttle:lua-key'],
+      [60_000],
+    );
+    expect(redis.incr).not.toHaveBeenCalled();
+    expect(record).toEqual({
+      totalHits: 2,
+      timeToExpire: 45_000,
+      isBlocked: false,
+      timeToBlockExpire: 0,
+    });
+  });
 });

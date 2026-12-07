@@ -26,6 +26,7 @@ RESULTS = WORKING / "phase1-baseline-results"
 NODE_VERSION = "24.12.0"
 MONGO_VERSION = "8.0.30"
 K6_VERSION = "1.6.1"
+REDIS_PORT = 6380
 PINNED = {
     "node": {
         "url": f"https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-linux-x64.tar.xz",
@@ -198,6 +199,46 @@ def execute(arguments: list[str], *, env: dict | None = None, cwd: Path | None =
     subprocess.run(arguments, env=env, cwd=cwd, check=True)
 
 
+def ensure_redis_server() -> tuple[str, str]:
+    redis_bin = shutil.which("redis-server")
+    if not redis_bin:
+        execute(["apt-get", "update", "-qq"])
+        execute(
+            ["apt-get", "install", "-y", "-qq", "--no-install-recommends", "redis-server"],
+            env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
+        )
+        redis_bin = shutil.which("redis-server")
+    if not redis_bin:
+        raise RuntimeError("redis-server could not be installed.")
+    version = subprocess.check_output([redis_bin, "--version"], text=True).strip()
+    return redis_bin, version
+
+
+def wait_for_redis(
+    redis_proc: subprocess.Popen,
+    host: str = "127.0.0.1",
+    port: int = REDIS_PORT,
+    timeout: float = 30.0,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if redis_proc.poll() is not None:
+            raise RuntimeError(
+                "Owned redis-server exited. Inspect its log under /kaggle/working/.online-exam-baseline-tools."
+            )
+        try:
+            with socket.create_connection((host, port), timeout=1.0) as sock:
+                sock.settimeout(1.0)
+                sock.sendall(b"*1\r\n$4\r\nPING\r\n")
+                response = sock.recv(64)
+                if response.startswith(b"+PONG"):
+                    return
+        except OSError:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError("Owned Redis did not become reachable.")
+
+
 def init_replica_set(mongod: subprocess.Popen, python_client: Path) -> str:
     sys.path.insert(0, str(python_client))
     import pymongo
@@ -253,6 +294,7 @@ def main() -> None:
     subprocess.run([str(mongo), "--version"], check=True, capture_output=True, text=True)
     if node_actual != f"v{NODE_VERSION}" or f"v{K6_VERSION} " not in k6_actual:
         raise RuntimeError("Actual Node/k6 versions do not match the pinned binaries.")
+    redis_bin, redis_version = ensure_redis_server()
     python_client = TOOLS / "python-client"
     if not (python_client / "pymongo/__init__.py").is_file():
         execute([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
@@ -260,15 +302,22 @@ def main() -> None:
     run_id = uuid.uuid4().hex[:12]
     data = TOOLS / "mongo-runs" / run_id
     data.mkdir(parents=True)
+    redis_data = TOOLS / "redis-runs" / run_id
+    redis_data.mkdir(parents=True)
     output = RESULTS / run_id
     output.mkdir(parents=True)
     database_url = f"mongodb://127.0.0.1:27018/online_exam_{run_id}_benchmark?replicaSet=rs0&directConnection=true"
     env = {**os.environ, "PATH": str(node.parent) + os.pathsep + os.environ.get("PATH", ""),
            "BENCH_DATABASE_URL": database_url, "DATABASE_URL": database_url,
            "K6_BINARY": str(k6), "K6_NEW_MACHINE_READABLE_SUMMARY": "false",
-           "MONGODB_VERSION": MONGO_VERSION}
+           "MONGODB_VERSION": MONGO_VERSION,
+           "REDIS_HOST": "127.0.0.1", "REDIS_PORT": str(REDIS_PORT),
+           "REDIS_URL": f"redis://127.0.0.1:{REDIS_PORT}",
+           "THROTTLE_DEFAULT_LIMIT": "100000", "THROTTLE_AUTH_LIMIT": "1000"}
     runtime.update({
         "nodeVersion": node_actual, "k6Version": k6_actual, "mongoVersion": MONGO_VERSION,
+        "redisVersion": redis_version, "redisBindIp": "127.0.0.1", "redisPort": REDIS_PORT,
+        "redisEnabled": True, "throttleDefaultLimit": 100000, "throttleAuthLimit": 1000,
         "sourceArchiveSha256": expected_sha, "sourceProvenance": provenance,
         "downloads": {name: {"url": spec["url"], "sha256": spec["sha256"]} for name, spec in PINNED.items()},
         "mongoBindIp": "127.0.0.1", "mongoPort": 27018, "replicaSet": "rs0",
@@ -281,14 +330,26 @@ def main() -> None:
             port_probe.bind(("127.0.0.1", 27018))
         except OSError as error:
             raise RuntimeError("Port 27018 is already in use. Existing services will not be replaced.") from error
+    with socket.socket() as redis_probe:
+        try:
+            redis_probe.bind(("127.0.0.1", REDIS_PORT))
+        except OSError as error:
+            raise RuntimeError(f"Port {REDIS_PORT} is already in use. Existing services will not be replaced.") from error
     mongod = subprocess.Popen([
         str(mongo), "--bind_ip", "127.0.0.1", "--port", "27018", "--replSet", "rs0",
         "--dbpath", str(data), "--logpath", str(data / "mongod.log"),
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    redis_proc = subprocess.Popen([
+        redis_bin, "--bind", "127.0.0.1", "--port", str(REDIS_PORT),
+        "--save", "", "--appendonly", "no",
+        "--dir", str(redis_data), "--logfile", str(redis_data / "redis.log"),
+        "--daemonize", "no", "--protected-mode", "yes",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     report_folder = SOURCE / "benchmarks/results"
     previous = set(report_folder.iterdir()) if report_folder.exists() else set()
     try:
         runtime["mongoVersion"] = init_replica_set(mongod, python_client)
+        wait_for_redis(redis_proc)
         # npm ci uses the uploaded lockfile; generate/db push/build are performed by run.cjs.
         execute([str(node), str(node.parent.parent / "lib/node_modules/npm/bin/npm-cli.js"),
                  "ci", "--no-audit", "--no-fund"], cwd=SOURCE, env=env)
@@ -306,6 +367,13 @@ def main() -> None:
         runtime["failureType"] = type(error).__name__
         raise
     finally:
+        if redis_proc.poll() is None:
+            redis_proc.terminate()
+            try:
+                redis_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                redis_proc.kill()
+                redis_proc.wait(timeout=5)
         if mongod.poll() is None:
             mongod.terminate()
             try:
@@ -313,6 +381,7 @@ def main() -> None:
             except subprocess.TimeoutExpired:
                 mongod.kill()
                 mongod.wait(timeout=5)
+        runtime["ownedRedisStopped"] = redis_proc.poll() is not None
         runtime["ownedMongoStopped"] = mongod.poll() is not None
         metadata.write_text(json.dumps(runtime, indent=2), encoding="utf-8")
 

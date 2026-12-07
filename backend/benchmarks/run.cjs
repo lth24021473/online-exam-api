@@ -81,7 +81,20 @@ async function main(argv) {
   try {
     await checkPort(port);
     // Build here so a stale dist directory cannot be measured as the current source.
-    const childEnv = { ...process.env, DATABASE_URL: databaseUrl, PORT: String(port), JWT_SECRET: crypto.randomBytes(48).toString('hex'), JWT_EXPIRES_IN: '3600', NODE_ENV: 'production' };
+    const childEnv = {
+      ...process.env,
+      DATABASE_URL: databaseUrl,
+      PORT: String(port),
+      JWT_SECRET: crypto.randomBytes(48).toString('hex'),
+      JWT_EXPIRES_IN: '3600',
+      NODE_ENV: 'production',
+      S3_REGION: process.env.S3_REGION || 'us-east-1',
+      S3_BUCKET: process.env.S3_BUCKET || 'benchmark-unused-bucket',
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID || 'benchmark-unused-key',
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY || 'benchmark-unused-secret',
+      THROTTLE_DEFAULT_LIMIT: process.env.THROTTLE_DEFAULT_LIMIT || '100000',
+      THROTTLE_AUTH_LIMIT: process.env.THROTTLE_AUTH_LIMIT || '1000',
+    };
     await execute(process.execPath, ['node_modules/prisma/build/index.js', 'generate'], { env: childEnv });
     await execute(process.execPath, ['node_modules/prisma/build/index.js', 'db', 'push', '--skip-generate'], { env: childEnv });
     await execute(process.execPath, ['node_modules/@nestjs/cli/bin/nest.js', 'build'], { env: childEnv });
@@ -90,10 +103,13 @@ async function main(argv) {
     log = fs.openSync(path.join(generated, 'api.log'), 'w');
     api = spawn(process.execPath, ['dist/main.js'], { cwd: root, env: childEnv, windowsHide: true, stdio: ['ignore', log, log] });
     await ready(api, `http://127.0.0.1:${port}/docs-json`);
+    if (childEnv.REDIS_URL || childEnv.REDIS_HOST) {
+      await ready(api, `http://127.0.0.1:${port}/health/ready`);
+    }
     console.log(`Running ${environment}: ${config.virtualUsers} VUs, ${config.warmupDuration} warmup, ${config.duration} measured. Primary database is untouched.`);
     let loadError;
     try {
-      await execute(k6Binary, ['run', '--quiet', '--no-usage-report', '--new-machine-readable-summary=false', 'benchmarks/workload.js'], { env: { ...process.env, K6_NEW_MACHINE_READABLE_SUMMARY: 'false', BASE_URL: baseUrl, DATA_FILE: fixtureFile, SUMMARY_FILE: summaryFile, VUS: String(config.virtualUsers), DURATION: config.duration, WARMUP_DURATION: config.warmupDuration } });
+      await execute(k6Binary, ['run', '--quiet', '--no-usage-report', '--new-machine-readable-summary=false', 'benchmarks/workload.js'], { env: { ...process.env, K6_NEW_MACHINE_READABLE_SUMMARY: 'false', BASE_URL: baseUrl, DATA_FILE: fixtureFile, SUMMARY_FILE: summaryFile, VUS: String(config.virtualUsers), DURATION: config.duration, WARMUP_DURATION: config.warmupDuration, PHASE: config.phase } });
     } catch (error) { loadError = error; }
     if (fs.existsSync(summaryFile)) report([summaryFile, '--environment', environment, '--output', reportFile]);
     if (loadError) throw loadError;

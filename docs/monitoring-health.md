@@ -78,8 +78,8 @@ Toàn bộ health check được cài đặt trong `src/health/health.controller
 | `redis` | `checkRedis()` qua `HealthIndicatorService.check('redis')` & `RedisService.ping()` | `client.ping()` (yêu cầu trả về đúng `'PONG'`) | `connectTimeout: 1000ms`<br/>`pingTimeout: 1500ms`<br/>Terminus `.withTimeout(2000)` | Socket lỗi (`ECONNREFUSED`, `Connection is closed`), phản hồi khác `'PONG'` (`Unexpected Redis ping response: ...`), quá `1500ms`/`2000ms`, hoặc chưa cấu hình Redis (`Redis is not configured`). |
 
 > [!WARNING]
-> **Lưu ý quan trọng khi chưa cấu hình biến môi trường Redis (`Redis is not configured`):**
-> Theo `src/redis/redis.service.ts` và `.env.example`, nếu cả `REDIS_URL` và `REDIS_HOST` đều bỏ trống, ứng dụng vẫn khởi động bình thường (`client = null`), `/health/live` trả về `200 OK`, nhưng `/health` và `/health/ready` sẽ trả về `503 Service Unavailable` với thông điệp `"Redis is not configured"`. Trong môi trường Docker/Production, luôn cấu hình `REDIS_URL` hoặc `REDIS_HOST` để Readiness Probe đạt trạng thái `200 OK`.
+> **Lưu ý quan trọng khi chưa cấu hình biến môi trường Redis (`Redis is not configured`) & Yêu cầu AOF Production:**
+> Theo `src/redis/redis.service.ts` và `.env.example`, nếu cả `REDIS_URL` và `REDIS_HOST` đều bỏ trống, ứng dụng vẫn khởi động bình thường (`client = null`), `/health/live` trả về `200 OK`, nhưng `/health` và `/health/ready` sẽ trả về `503 Service Unavailable` với thông điệp `"Redis is not configured"`. Trong môi trường Docker/Production, luôn cấu hình `REDIS_URL` hoặc `REDIS_HOST` để Readiness Probe đạt trạng thái `200 OK` và **bắt buộc bật Redis AOF** (`--appendonly yes --appendfsync everysec`, đã cấu hình trong `docker-compose.yml`) nhằm hạn chế tối đa cửa sổ mất đáp án trong bộ đệm Write-Behind.
 
 ### 1.3. Mẫu JSON Phản Hồi Thực Tế
 

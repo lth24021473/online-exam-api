@@ -76,46 +76,30 @@ describe('Environment Validation (env.validation)', () => {
     expect(result.S3_SECRET_ACCESS_KEY).toBe('secret-key');
   });
 
-  it('should throw an error if any core S3 variable is missing outside test NODE_ENV', () => {
-    const coreKeys = [
-      'S3_REGION',
-      'S3_BUCKET',
-      'S3_ACCESS_KEY_ID',
-      'S3_SECRET_ACCESS_KEY',
-    ] as const;
-
-    for (const key of coreKeys) {
-      const incompleteConfig: Record<string, string> = {
-        ...validMinioConfig,
-        NODE_ENV: 'production',
-      };
-      delete incompleteConfig[key];
-
-      expect(() => validate(incompleteConfig)).toThrow(
-        /Environment validation failed/,
-      );
-    }
+  it('should allow omitting S3 variables outside test NODE_ENV for optional object storage', () => {
+    const result = validate({
+      NODE_ENV: 'production',
+    });
+    expect(result.NODE_ENV).toBe('production');
+    expect(result.S3_ENDPOINT).toBeUndefined();
+    expect(result.S3_REGION).toBeUndefined();
+    expect(result.S3_BUCKET).toBeUndefined();
+    expect(result.S3_ACCESS_KEY_ID).toBeUndefined();
+    expect(result.S3_SECRET_ACCESS_KEY).toBeUndefined();
   });
 
-  it('should throw an error if any core S3 variable is empty or whitespace-only outside test NODE_ENV', () => {
-    const coreKeys = [
-      'S3_REGION',
-      'S3_BUCKET',
-      'S3_ACCESS_KEY_ID',
-      'S3_SECRET_ACCESS_KEY',
-    ] as const;
-
-    for (const key of coreKeys) {
-      const whitespaceConfig: Record<string, string> = {
-        ...validMinioConfig,
-        NODE_ENV: 'development',
-        [key]: '   ',
-      };
-
-      expect(() => validate(whitespaceConfig)).toThrow(
-        /Environment validation failed/,
-      );
-    }
+  it('should normalize empty or whitespace S3 variables outside test NODE_ENV to undefined', () => {
+    const result = validate({
+      NODE_ENV: 'development',
+      S3_REGION: '   ',
+      S3_BUCKET: '   ',
+      S3_ACCESS_KEY_ID: '   ',
+      S3_SECRET_ACCESS_KEY: '   ',
+    });
+    expect(result.S3_REGION).toBeUndefined();
+    expect(result.S3_BUCKET).toBeUndefined();
+    expect(result.S3_ACCESS_KEY_ID).toBeUndefined();
+    expect(result.S3_SECRET_ACCESS_KEY).toBeUndefined();
   });
 
   it('should reject invalid URLs for S3_ENDPOINT and S3_PUBLIC_URL_PREFIX', () => {
@@ -280,6 +264,48 @@ describe('Environment Validation (env.validation)', () => {
           validate({
             ...validMinioConfig,
             REDIS_DB: db,
+          }),
+        ).toThrow(/Environment validation failed/);
+      }
+    });
+  });
+
+  describe('Throttler Configuration', () => {
+    it('should normalize empty or blank THROTTLE_* variables to undefined', () => {
+      const result = validate({
+        ...validMinioConfig,
+        THROTTLE_DEFAULT_LIMIT: '   ',
+        THROTTLE_AUTH_LIMIT: '',
+      });
+
+      expect(result.THROTTLE_DEFAULT_LIMIT).toBeUndefined();
+      expect(result.THROTTLE_AUTH_LIMIT).toBeUndefined();
+    });
+
+    it('should accept positive integer THROTTLE_DEFAULT_LIMIT and THROTTLE_AUTH_LIMIT values', () => {
+      const result = validate({
+        ...validMinioConfig,
+        THROTTLE_DEFAULT_LIMIT: '100000',
+        THROTTLE_AUTH_LIMIT: '1000',
+      });
+
+      expect(result.THROTTLE_DEFAULT_LIMIT).toBe(100000);
+      expect(result.THROTTLE_AUTH_LIMIT).toBe(1000);
+    });
+
+    it('should reject invalid THROTTLE_DEFAULT_LIMIT and THROTTLE_AUTH_LIMIT values', () => {
+      const invalidValues = ['0', '-1', 'abc', '1.5'];
+      for (const val of invalidValues) {
+        expect(() =>
+          validate({
+            ...validMinioConfig,
+            THROTTLE_DEFAULT_LIMIT: val,
+          }),
+        ).toThrow(/Environment validation failed/);
+        expect(() =>
+          validate({
+            ...validMinioConfig,
+            THROTTLE_AUTH_LIMIT: val,
           }),
         ).toThrow(/Environment validation failed/);
       }

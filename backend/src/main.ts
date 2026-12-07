@@ -4,10 +4,29 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import express from 'express';
 import { AppModule } from './app.module';
 
+function resolveTrustProxy(raw?: string): boolean | number | string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.toLowerCase() === 'true') return true;
+  if (trimmed.toLowerCase() === 'false') return false;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return trimmed;
+}
+
 export function configureApp(
   app: INestApplication,
   options?: { enableSwagger?: boolean },
 ): INestApplication {
+  const trustProxy = resolveTrustProxy(process.env.TRUST_PROXY);
+  if (trustProxy !== undefined) {
+    const adapter = app.getHttpAdapter?.();
+    const instance = adapter?.getInstance?.() as express.Express | undefined;
+    if (typeof instance?.set === 'function') {
+      instance.set('trust proxy', trustProxy);
+    }
+  }
+
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ limit: '100kb', extended: true }));
 

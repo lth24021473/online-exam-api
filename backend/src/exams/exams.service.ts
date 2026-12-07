@@ -21,7 +21,12 @@ import { CreateExamDto } from './dto/create-exam.dto';
 import { ExamResultsQueryDto } from './dto/exam-results-query.dto';
 import { ReopenExamDto } from './dto/reopen-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
-import { CachedExamView, ExamCacheService } from './exam-cache.service';
+import {
+  CachedExamView,
+  CachedPublicExamListItem,
+  CachedUserExamStat,
+  ExamCacheService,
+} from './exam-cache.service';
 import { lockExamStatus, retryExamWrite } from './exam-write-conflict';
 import { validateQuestionForPublish } from './question-validity';
 
@@ -122,14 +127,22 @@ export class ExamsService {
       string,
       { attemptsUsed: number; hasActiveAttempt: boolean }
     >();
-    if (examIds.length === 0 || !this.prisma.attempt?.findMany) {
+    if (examIds.length === 0) {
+      return result;
+    }
+
+    const cachedStats = await this.examCache?.getUserAttemptStats?.(userId);
+    if (cachedStats) {
+      return cachedStats;
+    }
+
+    if (!this.prisma.attempt?.findMany) {
       return result;
     }
 
     const attempts = await this.prisma.attempt.findMany({
       where: {
         userId,
-        examId: { in: examIds },
         status: { in: [AttemptStatus.SUBMITTED, AttemptStatus.IN_PROGRESS] },
       },
       select: {
@@ -143,22 +156,37 @@ export class ExamsService {
     }
 
     const now = Date.now();
+    const cachePayload: Record<string, CachedUserExamStat> = {};
     for (const attempt of attempts) {
       const current = result.get(attempt.examId) ?? {
         attemptsUsed: 0,
         hasActiveAttempt: false,
       };
+      const rawEntry = cachePayload[attempt.examId] ?? {
+        attemptsUsed: 0,
+        activeDeadlineAt: null,
+      };
+
       if (attempt.status === AttemptStatus.SUBMITTED) {
         current.attemptsUsed += 1;
-      } else if (
-        attempt.status === AttemptStatus.IN_PROGRESS &&
-        attempt.deadlineAt.getTime() > now
-      ) {
-        current.hasActiveAttempt = true;
+        rawEntry.attemptsUsed += 1;
+      } else if (attempt.status === AttemptStatus.IN_PROGRESS) {
+        const deadlineMs = attempt.deadlineAt.getTime();
+        if (deadlineMs > now) {
+          current.hasActiveAttempt = true;
+        }
+        if (
+          rawEntry.activeDeadlineAt === null ||
+          deadlineMs > rawEntry.activeDeadlineAt
+        ) {
+          rawEntry.activeDeadlineAt = deadlineMs;
+        }
       }
       result.set(attempt.examId, current);
+      cachePayload[attempt.examId] = rawEntry;
     }
 
+    await this.examCache?.setUserAttemptStats?.(userId, cachePayload);
     return result;
   }
 
@@ -199,23 +227,31 @@ export class ExamsService {
 
     const accessCode = this.normalizeAccessCode(dto.accessCode);
 
+    const commonData = {
+      title: dto.title,
+      description: dto.description,
+      instructions: dto.instructions,
+      durationMinutes: dto.durationMinutes,
+      maxAttempts: dto.maxAttempts ?? 1,
+      ...(accessCode !== null ? { accessCode } : {}),
+      enableProctoring: dto.enableProctoring ?? true,
+      maxViolations: dto.maxViolations ?? 3,
+      opensAt,
+      closesAt,
+    };
+
     return this.prisma.exam.create({
-      data: {
-        title: dto.title,
-        description: dto.description,
-        instructions: dto.instructions,
-        durationMinutes: dto.durationMinutes,
-        maxAttempts: dto.maxAttempts ?? 1,
-        ...(accessCode !== null ? { accessCode } : {}),
-        enableProctoring: dto.enableProctoring ?? true,
-        maxViolations: dto.maxViolations ?? 3,
-        opensAt,
-        closesAt,
-        manager: { connect: { id: managerId } },
-        ...(dto.classroomId
-          ? { classroom: { connect: { id: dto.classroomId } } }
-          : {}),
-      },
+      data: dto.classroomId
+        ? {
+            ...commonData,
+            manager: { connect: { id: managerId } },
+            classroom: { connect: { id: dto.classroomId } },
+          }
+        : {
+            ...commonData,
+            managerId,
+            classroomId: null,
+          },
     });
   }
 
@@ -231,21 +267,28 @@ export class ExamsService {
       return this.prisma.exam.findMany({
         where: {
           managerId: userId,
-          OR: [{ classroomId: null }, { classroomId: { isSet: false } }],
+          classroomId: null,
         },
         orderBy: { createdAt: 'desc' },
         include: { _count: { select: { questions: true, attempts: true } } },
       });
     }
 
-    const exams = await this.prisma.exam.findMany({
-      where: {
-        status: ExamStatus.PUBLISHED,
-        OR: [{ classroomId: null }, { classroomId: { isSet: false } }],
-      },
-      orderBy: { publishedAt: 'desc' },
-      include: { _count: { select: { questions: true } } },
-    });
+    let exams: CachedPublicExamListItem[] | null =
+      (await this.examCache?.getPublicPublishedExams?.()) ?? null;
+    if (!exams) {
+      const dbExams = await this.prisma.exam.findMany({
+        where: {
+          status: ExamStatus.PUBLISHED,
+          classroomId: null,
+        },
+        orderBy: { publishedAt: 'desc' },
+        include: { _count: { select: { questions: true } } },
+      });
+      exams = dbExams as unknown as CachedPublicExamListItem[];
+      await this.examCache?.setPublicPublishedExams?.(exams);
+    }
+
     const statsMap = await this.getStudentAttemptStatsForExams(
       userId,
       exams.map((exam) => exam.id),
@@ -648,6 +691,87 @@ export class ExamsService {
     const skip = rawQuery.skip ?? (page - 1) * limit;
     const take = rawQuery.take ?? limit;
 
+    const statsFallback = {
+      totalAttempts: 0,
+      submittedCount: 0,
+      inProgressCount: 0,
+      cancelledCount: 0,
+      averageScore: null,
+      highestScore: null,
+      lowestScore: null,
+    };
+
+    if (query.status) {
+      const [attempts, total, summaryStats] = await Promise.all([
+        this.prisma.attempt.findMany({
+          where: { examId: id, status: query.status },
+          skip,
+          take,
+          orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+          include: {
+            user: {
+              select: { id: true, email: true, fullName: true, avatar: true },
+            },
+          },
+        }),
+        this.prisma.attempt.count({
+          where: { examId: id, status: query.status },
+        }),
+        this.prisma.examSummaryStats.findUnique({ where: { examId: id } }),
+      ]);
+
+      const filteredItems = attempts.map((attempt, idx) => ({
+        rank: skip + idx + 1,
+        id: attempt.id,
+        examId: attempt.examId,
+        userId: attempt.userId,
+        fullName: attempt.user?.fullName ?? 'Thí sinh',
+        avatar: attempt.user?.avatar ?? null,
+        status: attempt.status,
+        score: attempt.score,
+        bestScore: attempt.score ?? 0,
+        startedAt: attempt.startedAt,
+        submittedAt: attempt.submittedAt,
+        durationSeconds:
+          attempt.submittedAt && attempt.startedAt
+            ? Math.max(
+                0,
+                Math.floor(
+                  (attempt.submittedAt.getTime() -
+                    attempt.startedAt.getTime()) /
+                    1000,
+                ),
+              )
+            : 0,
+      }));
+
+      const stats = summaryStats ?? statsFallback;
+      const meta = {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      };
+
+      return {
+        exam: {
+          id: exam.id,
+          title: exam.title,
+          status: exam.status,
+          durationMinutes: exam.durationMinutes,
+          enableProctoring: exam.enableProctoring,
+          maxViolations: exam.maxViolations,
+        },
+        items: filteredItems,
+        data: filteredItems,
+        leaderboard: filteredItems,
+        total,
+        meta,
+        stats,
+        summary: stats,
+      };
+    }
+
     const [items, total, summaryStats] = await Promise.all([
       this.prisma.examLeaderboard.findMany({
         where: { examId: id },
@@ -664,15 +788,7 @@ export class ExamsService {
       ...item,
     }));
 
-    const stats = summaryStats ?? {
-      totalAttempts: 0,
-      submittedCount: 0,
-      inProgressCount: 0,
-      cancelledCount: 0,
-      averageScore: null,
-      highestScore: null,
-      lowestScore: null,
-    };
+    const stats = summaryStats ?? statsFallback;
 
     const meta = {
       page,

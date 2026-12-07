@@ -8,6 +8,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { getAuthLoginTracker } from '../common/throttler/user-tracker';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import type { AuthenticatedRequest } from './jwt-auth.guard';
 import {
@@ -29,9 +30,21 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 
+function resolveThrottleLimit(envKey: string, fallback: number): number {
+  const raw = process.env[envKey];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 @ApiTags('Auth')
 // Gatekeeper tier: authentication attempts are limited to 5 per minute per IP.
-@Throttle({ default: { limit: 5, ttl: 60_000 } })
+@Throttle({
+  default: {
+    limit: resolveThrottleLimit('THROTTLE_AUTH_LIMIT', 5),
+    ttl: 60_000,
+  },
+})
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -63,6 +76,13 @@ export class AuthController {
   }
 
   @Post('login')
+  @Throttle({
+    default: {
+      limit: resolveThrottleLimit('THROTTLE_AUTH_LIMIT', 5),
+      ttl: 60_000,
+      getTracker: getAuthLoginTracker,
+    },
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Login to the system',

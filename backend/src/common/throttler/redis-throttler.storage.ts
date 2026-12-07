@@ -15,6 +15,20 @@ interface MemoryCounter {
   blockedUntil: number;
 }
 
+const THROTTLE_LUA_SCRIPT = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  return { current, tonumber(ARGV[1]) }
+end
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  pttl = tonumber(ARGV[1])
+end
+return { current, pttl }
+`.trim();
+
 /**
  * Gatekeeper-style throttler storage shared across API replicas.
  *
@@ -73,13 +87,28 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
     blockDuration: number,
   ): Promise<ThrottlerStorageRecord> {
     const redisKey = `throttle:${key}`;
-    const totalHits = await redis.incr(redisKey);
-    if (totalHits === 1) {
-      await redis.pexpire(redisKey, ttl);
+    let totalHits: number;
+    let timeToExpire: number;
+
+    if (typeof redis.evalScript === 'function') {
+      const result = (await redis.evalScript(
+        THROTTLE_LUA_SCRIPT,
+        [redisKey],
+        [ttl],
+      )) as [number | string, number | string];
+      totalHits = Number(result[0]);
+      const pttl = Number(result[1]);
+      timeToExpire = Number.isFinite(pttl) && pttl > 0 ? pttl : ttl;
+    } else {
+      totalHits = await redis.incr(redisKey);
+      if (totalHits === 1) {
+        await redis.pexpire(redisKey, ttl);
+      }
+
+      const pttl = await redis.pttl(redisKey);
+      timeToExpire = pttl > 0 ? pttl : ttl;
     }
 
-    const pttl = await redis.pttl(redisKey);
-    const timeToExpire = pttl > 0 ? pttl : ttl;
     const isBlocked = totalHits > limit;
 
     return {

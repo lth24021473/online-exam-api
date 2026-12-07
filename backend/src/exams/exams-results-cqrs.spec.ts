@@ -39,6 +39,7 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
         upsert: jest.fn(),
       },
       attempt: {
+        findMany: jest.fn(),
         count: jest.fn(),
         aggregate: jest.fn(),
       },
@@ -307,15 +308,17 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
         submittedAt: new Date('2026-01-03T10:05:00Z'),
         score: 80.0, // Lower than 95.0
       };
+      const recalcSpy = jest.spyOn(leaderboardService, 'recalculateSummaryStats').mockResolvedValue({} as any);
 
       const result = await leaderboardService.updateLeaderboardOnSubmission(attempt);
 
       expect(mockPrisma.examLeaderboard.upsert).not.toHaveBeenCalled();
+      expect(recalcSpy).toHaveBeenCalledWith(examId);
       expect(result).toBe(existing);
       expect(result?.bestScore).toBe(95.0);
     });
 
-    it('does NOT overwrite leaderboard when subsequent attempt has an EQUAL score', async () => {
+    it('updates leaderboard when subsequent attempt has EQUAL score with SHORTER duration, and skips when slower', async () => {
       const existing = {
         id: 'lb-1',
         examId,
@@ -327,21 +330,44 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
         submittedAt: new Date('2026-01-02T10:03:20Z'),
       };
       mockPrisma.examLeaderboard.findUnique.mockResolvedValue(existing);
+      const recalcSpy = jest.spyOn(leaderboardService, 'recalculateSummaryStats').mockResolvedValue({} as any);
 
-      const attempt = {
+      const slowerAttempt = {
         id: 'att-4',
         examId,
         userId: 'user-1',
         startedAt: new Date('2026-01-04T10:00:00Z'),
-        submittedAt: new Date('2026-01-04T10:04:00Z'),
-        score: 95.0, // Equal score
+        submittedAt: new Date('2026-01-04T10:04:00Z'), // 240s >= 200s
+        score: 95.0,
       };
 
-      const result = await leaderboardService.updateLeaderboardOnSubmission(attempt);
+      const slowerResult = await leaderboardService.updateLeaderboardOnSubmission(slowerAttempt);
 
       expect(mockPrisma.examLeaderboard.upsert).not.toHaveBeenCalled();
-      expect(result).toBe(existing);
-      expect(result?.bestScore).toBe(95.0);
+      expect(slowerResult).toBe(existing);
+      expect(recalcSpy).toHaveBeenCalledTimes(1);
+
+      mockPrisma.examLeaderboard.upsert.mockResolvedValue({
+        ...existing,
+        durationSeconds: 120,
+      });
+      const fasterAttempt = {
+        id: 'att-5',
+        examId,
+        userId: 'user-1',
+        startedAt: new Date('2026-01-05T10:00:00Z'),
+        submittedAt: new Date('2026-01-05T10:02:00Z'), // 120s < 200s
+        score: 95.0,
+      };
+
+      const fasterResult = await leaderboardService.updateLeaderboardOnSubmission(fasterAttempt);
+      expect(mockPrisma.examLeaderboard.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({ bestScore: 95.0, durationSeconds: 120 }),
+        }),
+      );
+      expect(fasterResult?.durationSeconds).toBe(120);
+      expect(recalcSpy).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -567,6 +593,54 @@ describe('ExamsResultsCqrsSpec (Task 5: R1 Unit Tests)', () => {
           }),
         }),
       );
+    });
+
+    it('filters attempts by status using indexed Attempt table when query.status is provided', async () => {
+      mockPrisma.attempt.findMany.mockResolvedValue([
+        {
+          id: 'att-ip-1',
+          examId,
+          userId: 'user-1',
+          status: 'IN_PROGRESS',
+          score: null,
+          startedAt: new Date('2026-03-01T10:00:00Z'),
+          submittedAt: null,
+          user: { id: 'user-1', email: 'u1@test.local', fullName: 'User One', avatar: null },
+        },
+      ]);
+      mockPrisma.attempt.count.mockResolvedValue(1);
+      mockPrisma.examSummaryStats.findUnique.mockResolvedValue({
+        totalAttempts: 5,
+        submittedCount: 4,
+        inProgressCount: 1,
+        cancelledCount: 0,
+        averageScore: 80,
+        highestScore: 95,
+        lowestScore: 60,
+      });
+
+      const result = await examsService.results(
+        examId,
+        'mgr-1',
+        'EXAM_MANAGER' as any,
+        { page: 1, limit: 10, status: 'IN_PROGRESS' as any },
+      );
+
+      expect(mockPrisma.attempt.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { examId, status: 'IN_PROGRESS' },
+          skip: 0,
+          take: 10,
+        }),
+      );
+      expect(mockPrisma.examLeaderboard.findMany).not.toHaveBeenCalled();
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0]).toMatchObject({
+        id: 'att-ip-1',
+        status: 'IN_PROGRESS',
+        fullName: 'User One',
+      });
+      expect(result.stats.inProgressCount).toBe(1);
     });
   });
 });

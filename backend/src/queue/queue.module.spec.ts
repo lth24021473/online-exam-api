@@ -1,11 +1,14 @@
 import { Test } from '@nestjs/testing';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { getQueueToken } from '@nestjs/bullmq';
+import { parseRedisConnection } from '../redis/redis-connection.util';
 import {
   QUEUE_ATTEMPT_EXPIRY,
   QUEUE_ANSWER_SAVE,
+  QUEUE_EXAM_STATS,
   JOB_EXPIRE_ATTEMPT,
   JOB_SAVE_ANSWER,
+  JOB_RECALCULATE_EXAM_STATS,
   ATTEMPT_EXPIRY_JOB_OPTIONS,
   ANSWER_SAVE_JOB_OPTIONS,
 } from './queue.constants';
@@ -16,11 +19,13 @@ describe('Queue Infrastructure (TV2-01)', () => {
     it('defines correct queue names according to TV2-01 specifications', () => {
       expect(QUEUE_ATTEMPT_EXPIRY).toBe('attempt-expiry-queue');
       expect(QUEUE_ANSWER_SAVE).toBe('answer-save-queue');
+      expect(QUEUE_EXAM_STATS).toBe('exam-stats-queue');
     });
 
     it('defines standardized job names', () => {
       expect(JOB_EXPIRE_ATTEMPT).toBe('expire-attempt');
       expect(JOB_SAVE_ANSWER).toBe('save-answer');
+      expect(JOB_RECALCULATE_EXAM_STATS).toBe('recalculate-exam-stats');
     });
 
     it('configures ATTEMPT_EXPIRY_JOB_OPTIONS with exponential backoff and DLQ retention', () => {
@@ -113,6 +118,20 @@ describe('Queue Infrastructure (TV2-01)', () => {
       expect(customConfig.connection.host).toBe('redis.prod.internal');
       expect(customConfig.connection.port).toBe(6380);
       expect(customConfig.connection.password).toBe('secretPass');
+
+      const urlConfigService = {
+        get: jest.fn((key: string) =>
+          key === 'REDIS_URL'
+            ? 'redis://:urlPass@redis-cluster.internal:6389/5'
+            : undefined,
+        ),
+      } as unknown as ConfigService;
+      const parsedUrlConfig = parseRedisConnection(urlConfigService);
+      expect(parsedUrlConfig.isConfigured).toBe(true);
+      expect(parsedUrlConfig.host).toBe('redis-cluster.internal');
+      expect(parsedUrlConfig.port).toBe(6389);
+      expect(parsedUrlConfig.password).toBe('urlPass');
+      expect(parsedUrlConfig.db).toBe(5);
     });
 
     it('compiles testing module and provides Queue instances', async () => {
@@ -126,6 +145,8 @@ describe('Queue Infrastructure (TV2-01)', () => {
         .useValue({ name: QUEUE_ATTEMPT_EXPIRY, add: jest.fn() })
         .overrideProvider(getQueueToken(QUEUE_ANSWER_SAVE))
         .useValue({ name: QUEUE_ANSWER_SAVE, add: jest.fn() })
+        .overrideProvider(getQueueToken(QUEUE_EXAM_STATS))
+        .useValue({ name: QUEUE_EXAM_STATS, add: jest.fn() })
         .compile();
 
       const expiryQueue = moduleRef.get(getQueueToken(QUEUE_ATTEMPT_EXPIRY));

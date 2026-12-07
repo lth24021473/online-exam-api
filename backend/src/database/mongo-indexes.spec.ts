@@ -1,6 +1,7 @@
 import {
   ATTEMPT_IN_PROGRESS_INDEX_NAME,
   RunCommandRawClient,
+  normalizePublicExamClassroomId,
   setupAttemptInProgressIndex,
 } from './mongo-indexes';
 
@@ -91,5 +92,23 @@ describe('setupAttemptInProgressIndex', () => {
     };
 
     await expect(setupAttemptInProgressIndex(client)).rejects.toBe(failure);
+  });
+
+  it('normalizes legacy public exams without classroomId to null', async () => {
+    const client: RunCommandRawClient = {
+      $runCommandRaw: jest.fn().mockResolvedValue({ ok: 1, nModified: 3 }),
+    };
+
+    await expect(normalizePublicExamClassroomId(client)).resolves.toBe(3);
+    expect(client.$runCommandRaw).toHaveBeenCalledWith({
+      update: 'Exam',
+      updates: [
+        {
+          q: { classroomId: { $exists: false } },
+          u: { $set: { classroomId: null } },
+          multi: true,
+        },
+      ],
+    });
   });
 });

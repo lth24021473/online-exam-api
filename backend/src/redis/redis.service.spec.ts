@@ -625,5 +625,36 @@ describe('RedisService (delegation)', () => {
       await expect(service.pttl('throttle:key')).resolves.toBe(42000);
       expect(mockClient.pttl).toHaveBeenCalledWith('throttle:key');
     });
+
+    it('delegates mget and executes evalScript via EVALSHA with NOSCRIPT fallback', async () => {
+      mockClient.mget = jest.fn().mockResolvedValue(['revoked-val', 'user-val']);
+      await expect(service.mget(['k1', 'k2'])).resolves.toEqual([
+        'revoked-val',
+        'user-val',
+      ]);
+      expect(mockClient.mget).toHaveBeenCalledWith('k1', 'k2');
+      await expect(service.mget([])).resolves.toEqual([]);
+
+      const script = "return redis.call('INCR', KEYS[1])";
+      mockClient.evalsha = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('NOSCRIPT No matching script'))
+        .mockResolvedValueOnce([2, 50000]);
+      mockClient.eval = jest.fn().mockResolvedValue([1, 60000]);
+
+      await expect(service.evalScript(script, ['k'], [60000])).resolves.toEqual([
+        1,
+        60000,
+      ]);
+      expect(mockClient.evalsha).toHaveBeenCalledTimes(1);
+      expect(mockClient.eval).toHaveBeenCalledTimes(1);
+
+      await expect(service.evalScript(script, ['k'], [60000])).resolves.toEqual([
+        2,
+        50000,
+      ]);
+      expect(mockClient.evalsha).toHaveBeenCalledTimes(2);
+      expect(mockClient.eval).toHaveBeenCalledTimes(1);
+    });
   });
 });

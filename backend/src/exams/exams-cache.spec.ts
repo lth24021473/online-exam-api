@@ -43,6 +43,8 @@ const baseExam = {
 function createCache() {
   let student: CachedExamView | null = null;
   let grading: CachedExamView | null = null;
+  let publicList: any[] | null = null;
+  let userStats: Map<string, { attemptsUsed: number; hasActiveAttempt: boolean }> | null = null;
   return {
     getStudentExam: jest.fn(async () => student),
     getGradingExam: jest.fn(async () => grading),
@@ -52,6 +54,22 @@ function createCache() {
     setGradingExam: jest.fn(async (_id: string, view: CachedExamView) => {
       grading = view;
     }),
+    getPublicPublishedExams: jest.fn(async () => publicList),
+    setPublicPublishedExams: jest.fn(async (exams: any[]) => {
+      publicList = exams;
+    }),
+    getUserAttemptStats: jest.fn(async () => userStats),
+    setUserAttemptStats: jest.fn(async (_userId: string, payload: Record<string, { attemptsUsed: number; activeDeadlineAt: number | null }>) => {
+      const now = Date.now();
+      const map = new Map<string, { attemptsUsed: number; hasActiveAttempt: boolean }>();
+      for (const [examId, entry] of Object.entries(payload)) {
+        map.set(examId, {
+          attemptsUsed: entry.attemptsUsed,
+          hasActiveAttempt: entry.activeDeadlineAt !== null && entry.activeDeadlineAt > now,
+        });
+      }
+      userStats = map;
+    }),
     invalidate: jest.fn().mockResolvedValue(undefined),
     getStudentQuestions: jest.fn(async () => student?.questions ?? null),
   };
@@ -60,6 +78,7 @@ function createCache() {
 function createPrisma(exam: any = baseExam) {
   const prisma: any = {
     exam: {
+      findMany: jest.fn().mockResolvedValue([{ ...exam, _count: { questions: 1 } }]),
       findUnique: jest.fn().mockResolvedValue(exam),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       update: jest.fn().mockResolvedValue(exam),
@@ -176,5 +195,24 @@ describe('ExamsService exam cache (TV1-04)', () => {
     await service.remove('exam-1', MANAGER_ID, Role.EXAM_MANAGER);
 
     expect(cache.invalidate).toHaveBeenCalledWith('exam-1');
+  });
+
+  it('serves student GET /exams from public list cache and student stats cache on warm calls', async () => {
+    const cache = createCache();
+    const prisma = createPrisma();
+    const service = new ExamsService(
+      prisma as unknown as PrismaService,
+      cache as unknown as ExamCacheService,
+    );
+
+    const first = await service.findAll(STUDENT_ID, Role.STUDENT);
+    expect(first).toHaveLength(1);
+    expect(prisma.exam.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.attempt.findMany).toHaveBeenCalledTimes(1);
+
+    const second = await service.findAll(STUDENT_ID, Role.STUDENT);
+    expect(second).toHaveLength(1);
+    expect(prisma.exam.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.attempt.findMany).toHaveBeenCalledTimes(1);
   });
 });
