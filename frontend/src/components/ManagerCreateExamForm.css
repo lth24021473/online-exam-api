@@ -1,0 +1,109 @@
+.manager-create-form > fieldset { gap: 20px; }
+.manager-create-fields, .manager-create-questions { display: grid; gap: 18px; min-width: 0; }
+.manager-create-field { display: grid; gap: 6px; min-width: 0; }
+.manager-create-metadata h2 { margin-bottom: 16px; font-family: 'Space Grotesk', sans-serif; font-weight: 800; text-transform: uppercase; }
+.manager-create-section-heading h2 { margin-bottom: 6px; font-family: 'Space Grotesk', sans-serif; font-weight: 800; text-transform: uppercase; }
+.manager-create-section-heading p { margin: 0; color: var(--text-muted); font-size: 13px; }
+.manager-create-question { display: grid; gap: 14px; border: 2px solid var(--border); border-radius: 2px; padding: 20px; background: var(--surface); box-shadow: 4px 4px 0px 0px var(--border); }
+.manager-create-question-heading { display: flex; justify-content: space-between; align-items: center; gap: 14px; border-bottom: 2px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
+.manager-create-question-heading h3 { margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 16px; font-weight: 800; text-transform: uppercase; }
+.manager-create-remove { display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: #e63b2e; font-family: 'Space Grotesk', sans-serif; font-weight: 700; text-transform: uppercase; white-space: nowrap; }
+.manager-create-form .manager-create-add-option, .manager-create-form .manager-create-add-question { justify-self: start; }
+.manager-create-option-correct .manager-option-input input { border-color: var(--border); background: rgba(255, 204, 0, 0.18); box-shadow: 2px 2px 0px 0px var(--border); }
+.manager-create-form [aria-invalid='true'] { border-color: #cc0000; }
+.manager-create-footer { display: grid; gap: 14px; border-top: 2px solid var(--border); padding-top: 20px; }
+.manager-create-footer > .button { justify-self: end; }
+.manager-create-dialog-backdrop .manager-create-confirm { width: min(440px, 100%); box-sizing: border-box; border: 2px solid var(--border); box-shadow: 6px 6px 0px 0px var(--border); }
+.manager-create-confirm h2 { margin-bottom: 0; font-family: 'Space Grotesk', sans-serif; font-size: 20px; font-weight: 800; text-transform: uppercase; line-height: 1.4; }
+.manager-create-confirm .exam-actions { justify-content: flex-end; }
+
+@media (max-width: 680px) {
+  .manager-create-question-heading { gap: 8px; align-items: start; }
+  .manager-create-remove { padding-left: 0; padding-right: 0; font-size: 12px; }
+  .manager-create-footer > .button { width: 100%; justify-content: center; }
+}
+
+.manager-create-proctoring-card {
+  margin-top: 20px;
+  padding: 18px;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  box-shadow: 4px 4px 0px 0px var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.manager-create-proctoring-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 2px solid var(--border);
+  padding-bottom: 10px;
+}
+
+.manager-create-proctoring-header h3 {
+  margin: 0;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 15px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.manager-create-proctoring-badge {
+  background: #ffcc00;
+  color: #1a1a1a;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border: 1px solid #1a1a1a;
+  box-shadow: 1px 1px 0px #1a1a1a;
+  text-transform: uppercase;
+}
+
+.manager-create-checkbox-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.manager-create-checkbox-label {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 10px !important;
+  cursor: pointer;
+  text-transform: none !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+}
+
+.manager-create-checkbox-label input[type='checkbox'] {
+  width: 18px !important;
+  height: 18px !important;
+  margin: 0 !important;
+  cursor: pointer;
+  accent-color: #1a1a1a;
+  flex-shrink: 0;
+}
+
+.manager-create-checkbox-hint {
+  margin: 0 0 0 28px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.manager-create-proctoring-options {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-left: 16px;
+  border-left: 3px solid #ffcc00;
+  margin-top: 4px;
+}
+
+.manager-create-max-violations-input {
+  max-width: 150px;
+}

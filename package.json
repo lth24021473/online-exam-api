@@ -11,6 +11,7 @@
     "build:frontend": "npm --prefix frontend run build",
     "build": "npm run build:backend && npm run build:frontend",
     "lint:backend": "npm --prefix backend run lint",
+    "lint:frontend": "npm --prefix frontend run lint",
     "test:backend": "npm --prefix backend test",
     "test:e2e:backend": "npm --prefix backend run test:e2e",
     "prisma:generate": "npm --prefix backend run prisma:generate"
