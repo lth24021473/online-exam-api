@@ -17,12 +17,16 @@
     "lucide-react": "^0.562.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+<<<<<<< HEAD
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.13.0",
     "rehype-highlight": "^7.0.2",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0"
+=======
+    "socket.io-client": "^4.8.4"
+>>>>>>> c6cb5fb3269a8ad84a6b38f96fa55d6fa8305698
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

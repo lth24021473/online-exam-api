@@ -84,12 +84,19 @@ export class CreateExamDto {
 
   @ApiPropertyOptional({
     example: '507f1f77bcf86cd799439011',
-    description: 'Classroom ID if the exam belongs to a class',
+    description: 'Classroom ID if the exam belongs to a class (pass null on update to unassign)',
+    nullable: true,
   })
-  @Transform(({ value }) =>
-    typeof value === 'string' && value.trim() ? value.trim() : value === '' ? undefined : value,
-  )
+  @Transform(({ value }) => {
+    if (value === null) return null;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }
+    return value;
+  })
   @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
   @IsString()
-  classroomId?: string;
+  classroomId?: string | null;
 }

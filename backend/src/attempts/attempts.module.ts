@@ -1,8 +1,9 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { ClassroomsModule } from '../classrooms/classrooms.module';
 import { PrismaModule } from '../database/prisma.module';
 import { ExamsModule } from '../exams/exams.module';
+import { ProctoringModule } from '../proctoring/proctoring.module';
 import { QueueModule } from '../queue/queue.module';
 import { RedisModule } from '../redis/redis.module';
 import { AttemptExpiryService } from './attempt-expiry.service';
@@ -22,6 +23,7 @@ import { AttemptsService } from './attempts.service';
     ClassroomsModule,
     QueueModule,
     RedisModule,
+    forwardRef(() => ProctoringModule),
   ],
   controllers: [AttemptsController],
   providers: [

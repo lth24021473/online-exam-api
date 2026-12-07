@@ -13,6 +13,7 @@ import { ExamsModule } from './exams/exams.module';
 import { QuestionsModule } from './exams/questions/questions.module';
 import { AttemptsModule } from './attempts/attempts.module';
 import { HealthModule } from './health/health.module';
+import { ProctoringModule } from './proctoring/proctoring.module';
 import { StorageModule } from './storage/storage.module';
 import { validate } from './config/env.validation';
 import { QueueModule } from './queue/queue.module';
@@ -54,6 +55,7 @@ import { getUserTracker } from './common/throttler/user-tracker';
     ExamsModule,
     QuestionsModule,
     AttemptsModule,
+    ProctoringModule,
     HealthModule,
     StorageModule,
   ],

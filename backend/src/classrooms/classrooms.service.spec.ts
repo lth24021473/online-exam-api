@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { ClassroomMemberStatus, Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../database/prisma.service';
 import {
@@ -22,12 +23,14 @@ describe('ClassroomsService', () => {
       findUnique: jest.Mock;
       findMany: jest.Mock;
       create: jest.Mock;
+      update: jest.Mock;
       delete: jest.Mock;
     };
     classroomMember: {
       findUnique: jest.Mock;
       findMany: jest.Mock;
       create: jest.Mock;
+      update: jest.Mock;
       deleteMany: jest.Mock;
     };
     exam: {
@@ -41,12 +44,14 @@ describe('ClassroomsService', () => {
         findUnique: jest.fn(),
         findMany: jest.fn(),
         create: jest.fn(),
+        update: jest.fn(),
         delete: jest.fn(),
       },
       classroomMember: {
         findUnique: jest.fn(),
         findMany: jest.fn(),
         create: jest.fn(),
+        update: jest.fn(),
         deleteMany: jest.fn(),
       },
       exam: {
@@ -81,12 +86,36 @@ describe('ClassroomsService', () => {
   });
 
   describe('isMember & findOwner', () => {
-    it('isMember returns true when membership row exists and false otherwise', async () => {
-      prisma.classroomMember.findUnique.mockResolvedValueOnce({ id: 'cm-1' });
-      prisma.classroomMember.findUnique.mockResolvedValueOnce(null);
+    it('isMember returns true only for APPROVED (or legacy) membership and false for missing/PENDING/REJECTED', async () => {
+      prisma.classroomMember.findUnique
+        .mockResolvedValueOnce({
+          id: 'cm-1',
+          status: ClassroomMemberStatus.APPROVED,
+        })
+        .mockResolvedValueOnce({ id: 'cm-legacy' })
+        .mockResolvedValueOnce({
+          id: 'cm-2',
+          status: ClassroomMemberStatus.PENDING,
+        })
+        .mockResolvedValueOnce({
+          id: 'cm-3',
+          status: ClassroomMemberStatus.REJECTED,
+        })
+        .mockResolvedValueOnce(null);
 
       await expect(service.isMember('class-1', 'user-1')).resolves.toBe(true);
-      await expect(service.isMember('class-1', 'user-2')).resolves.toBe(false);
+      await expect(service.isMember('class-1', 'user-legacy')).resolves.toBe(
+        true,
+      );
+      await expect(service.isMember('class-1', 'user-pending')).resolves.toBe(
+        false,
+      );
+      await expect(service.isMember('class-1', 'user-rejected')).resolves.toBe(
+        false,
+      );
+      await expect(service.isMember('class-1', 'user-none')).resolves.toBe(
+        false,
+      );
     });
 
     it('findOwner selects only id and managerId without password', async () => {
@@ -111,9 +140,10 @@ describe('ClassroomsService', () => {
       name: '  Lop Toan 10A1  ',
       description: '  On thi dai hoc  ',
       password: '  pass123  ',
+      requireApproval: true,
     };
 
-    it('should generate code and create classroom with trimmed values and public select (no password)', async () => {
+    it('should generate code and create classroom with trimmed values, requireApproval, and public select (no password)', async () => {
       jest.spyOn(service, 'generateCode').mockReturnValue('ABC234');
       prisma.classroom.findUnique.mockResolvedValue(null);
       prisma.classroom.create.mockResolvedValue({
@@ -121,6 +151,7 @@ describe('ClassroomsService', () => {
         name: 'Lop Toan 10A1',
         description: 'On thi dai hoc',
         code: 'ABC234',
+        requireApproval: true,
         managerId,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -138,6 +169,7 @@ describe('ClassroomsService', () => {
         name: 'Lop Toan 10A1',
         description: 'On thi dai hoc',
         code: 'ABC234',
+        requireApproval: true,
         manager: { connect: { id: managerId } },
       });
       expect(await bcrypt.compare('pass123', createCall.data.password)).toBe(
@@ -146,6 +178,26 @@ describe('ClassroomsService', () => {
       expect(createCall.select).not.toHaveProperty('password');
       expect(result.id).toBe('class-1');
       expect((result as Record<string, unknown>).password).toBeUndefined();
+    });
+
+    it('should default requireApproval to false when omitted', async () => {
+      jest.spyOn(service, 'generateCode').mockReturnValue('XYZ789');
+      prisma.classroom.findUnique.mockResolvedValue(null);
+      prisma.classroom.create.mockResolvedValue({
+        id: 'class-default',
+        requireApproval: false,
+      });
+
+      await service.create(managerId, {
+        name: 'Lop Ly',
+        password: 'secret',
+      });
+
+      expect(prisma.classroom.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ requireApproval: false }),
+        }),
+      );
     });
 
     it('should retry code generation when collision occurs and succeed', async () => {
@@ -193,6 +245,97 @@ describe('ClassroomsService', () => {
     });
   });
 
+  describe('updateClassroom & regenerateCode', () => {
+    it('updates classroom fields including hashed password and requireApproval', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'mgr-1',
+      });
+      prisma.classroom.update.mockResolvedValue({
+        id: 'class-1',
+        name: 'Lop 10A2',
+        requireApproval: true,
+      });
+
+      const result = await service.updateClassroom(
+        'class-1',
+        {
+          name: '  Lop 10A2  ',
+          description: '  Mo ta moi  ',
+          password: '  newpass  ',
+          requireApproval: true,
+        },
+        'mgr-1',
+        Role.EXAM_MANAGER,
+      );
+
+      const updateCall = prisma.classroom.update.mock.calls[0][0];
+      expect(updateCall.where).toEqual({ id: 'class-1' });
+      expect(updateCall.data).toMatchObject({
+        name: 'Lop 10A2',
+        description: 'Mo ta moi',
+        requireApproval: true,
+      });
+      expect(await bcrypt.compare('newpass', updateCall.data.password)).toBe(
+        true,
+      );
+      expect(updateCall.select).toEqual(PUBLIC_CLASSROOM_SELECT);
+      expect(result.requireApproval).toBe(true);
+    });
+
+    it('throws BadRequestException when update payload is empty', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'mgr-1',
+      });
+
+      await expect(
+        service.updateClassroom('class-1', {}, 'mgr-1', Role.EXAM_MANAGER),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.classroom.update).not.toHaveBeenCalled();
+    });
+
+    it('throws ForbiddenException when non-owner tries to update classroom', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'owner-1',
+      });
+
+      await expect(
+        service.updateClassroom(
+          'class-1',
+          { name: 'Hack' },
+          'other-mgr',
+          Role.EXAM_MANAGER,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('regenerates unique 6-char code for manager or ADMIN', async () => {
+      prisma.classroom.findUnique
+        .mockResolvedValueOnce({ id: 'class-1', managerId: 'mgr-1' })
+        .mockResolvedValueOnce(null);
+      jest.spyOn(service, 'generateCode').mockReturnValue('NEW678');
+      prisma.classroom.update.mockResolvedValue({
+        id: 'class-1',
+        code: 'NEW678',
+      });
+
+      const result = await service.regenerateCode(
+        'class-1',
+        'admin-1',
+        Role.ADMIN,
+      );
+
+      expect(prisma.classroom.update).toHaveBeenCalledWith({
+        where: { id: 'class-1' },
+        data: { code: 'NEW678' },
+        select: PUBLIC_CLASSROOM_SELECT,
+      });
+      expect(result.code).toBe('NEW678');
+    });
+  });
+
   describe('join', () => {
     const userId = 'student-123';
     const dto: JoinClassroomDto = {
@@ -208,7 +351,12 @@ describe('ClassroomsService', () => {
       );
       expect(prisma.classroom.findUnique).toHaveBeenCalledWith({
         where: { code: 'ABC234' },
-        select: { id: true, password: true },
+        select: {
+          id: true,
+          password: true,
+          requireApproval: true,
+          managerId: true,
+        },
       });
     });
 
@@ -217,6 +365,8 @@ describe('ClassroomsService', () => {
       prisma.classroom.findUnique.mockResolvedValue({
         id: 'class-1',
         password: hashedPassword,
+        requireApproval: false,
+        managerId: 'mgr-1',
       });
 
       await expect(service.join(userId, dto)).rejects.toThrow(
@@ -224,42 +374,121 @@ describe('ClassroomsService', () => {
       );
     });
 
-    it('should throw ConflictException if user is already a member', async () => {
+    it('should throw ConflictException if classroom manager tries to join own classroom', async () => {
       const hashedPassword = await bcrypt.hash('pass123', 10);
       prisma.classroom.findUnique.mockResolvedValue({
         id: 'class-1',
         password: hashedPassword,
+        requireApproval: false,
+        managerId: userId,
       });
-      prisma.classroomMember.findUnique.mockResolvedValue({ id: 'member-1' });
+
+      await expect(service.join(userId, dto)).rejects.toThrow(
+        new ConflictException('Bạn là giáo viên quản lý của lớp học này'),
+      );
+    });
+
+    it('should throw ConflictException if user is already an approved member', async () => {
+      const hashedPassword = await bcrypt.hash('pass123', 10);
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        password: hashedPassword,
+        requireApproval: false,
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue({
+        id: 'member-1',
+        status: ClassroomMemberStatus.APPROVED,
+      });
 
       await expect(service.join(userId, dto)).rejects.toThrow(
         new ConflictException('Bạn đã tham gia lớp học này rồi'),
       );
-      expect(prisma.classroomMember.findUnique).toHaveBeenCalledWith({
-        where: {
-          classroomId_userId: { classroomId: 'class-1', userId },
-        },
-        select: { id: true },
-      });
     });
 
-    it('should add member and return public joined classroom details on success', async () => {
+    it('should throw ConflictException if user already has a pending join request', async () => {
+      const hashedPassword = await bcrypt.hash('pass123', 10);
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        password: hashedPassword,
+        requireApproval: true,
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue({
+        id: 'member-1',
+        status: ClassroomMemberStatus.PENDING,
+      });
+
+      await expect(service.join(userId, dto)).rejects.toThrow(
+        new ConflictException(
+          'Yêu cầu tham gia lớp học của bạn đang chờ giáo viên duyệt',
+        ),
+      );
+    });
+
+    it('should allow a previously rejected user to re-request joining', async () => {
       const hashedPassword = await bcrypt.hash('pass123', 10);
       const publicClassroom = {
         id: 'class-1',
         name: 'Lop Toan 10A1',
         code: 'ABC234',
+        requireApproval: true,
+        managerId: 'mgr-1',
+      };
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        password: hashedPassword,
+        requireApproval: true,
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue({
+        id: 'member-rejected',
+        status: ClassroomMemberStatus.REJECTED,
+      });
+      prisma.classroomMember.update.mockResolvedValue({
+        id: 'member-rejected',
+        status: ClassroomMemberStatus.PENDING,
+        classroom: publicClassroom,
+      });
+
+      const result = await service.join(userId, dto);
+
+      expect(prisma.classroomMember.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'member-rejected' },
+          data: expect.objectContaining({
+            status: ClassroomMemberStatus.PENDING,
+            reviewedAt: null,
+          }),
+        }),
+      );
+      expect(result).toEqual({
+        ...publicClassroom,
+        membershipStatus: ClassroomMemberStatus.PENDING,
+      });
+    });
+
+    it('should create APPROVED member when requireApproval is false', async () => {
+      const hashedPassword = await bcrypt.hash('pass123', 10);
+      const publicClassroom = {
+        id: 'class-1',
+        name: 'Lop Toan 10A1',
+        code: 'ABC234',
+        requireApproval: false,
         managerId: 'manager-1',
       };
       prisma.classroom.findUnique.mockResolvedValue({
         id: 'class-1',
         password: hashedPassword,
+        requireApproval: false,
+        managerId: 'manager-1',
       });
       prisma.classroomMember.findUnique.mockResolvedValue(null);
       prisma.classroomMember.create.mockResolvedValue({
         id: 'member-new',
         classroomId: 'class-1',
         userId,
+        status: ClassroomMemberStatus.APPROVED,
         classroom: publicClassroom,
       });
 
@@ -269,6 +498,7 @@ describe('ClassroomsService', () => {
         data: {
           classroom: { connect: { id: 'class-1' } },
           user: { connect: { id: userId } },
+          status: ClassroomMemberStatus.APPROVED,
         },
         include: {
           classroom: {
@@ -276,7 +506,49 @@ describe('ClassroomsService', () => {
           },
         },
       });
-      expect(result).toEqual(publicClassroom);
+      expect(result).toEqual({
+        ...publicClassroom,
+        membershipStatus: ClassroomMemberStatus.APPROVED,
+      });
+    });
+
+    it('should create PENDING member when requireApproval is true', async () => {
+      const hashedPassword = await bcrypt.hash('pass123', 10);
+      const publicClassroom = {
+        id: 'class-1',
+        name: 'Lop Chuyen Toan',
+        code: 'ABC234',
+        requireApproval: true,
+        managerId: 'manager-1',
+      };
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        password: hashedPassword,
+        requireApproval: true,
+        managerId: 'manager-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue(null);
+      prisma.classroomMember.create.mockResolvedValue({
+        id: 'member-pending',
+        classroomId: 'class-1',
+        userId,
+        status: ClassroomMemberStatus.PENDING,
+        classroom: publicClassroom,
+      });
+
+      const result = await service.join(userId, dto);
+
+      expect(prisma.classroomMember.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: ClassroomMemberStatus.PENDING,
+          }),
+        }),
+      );
+      expect(result).toEqual({
+        ...publicClassroom,
+        membershipStatus: ClassroomMemberStatus.PENDING,
+      });
     });
   });
 
@@ -286,6 +558,7 @@ describe('ClassroomsService', () => {
         {
           id: 'class-1',
           name: 'Lop 10A',
+          requireApproval: false,
           _count: { members: 25, exams: 3 },
         },
       ];
@@ -301,7 +574,7 @@ describe('ClassroomsService', () => {
   });
 
   describe('findJoined', () => {
-    it('should return classrooms joined by student with manager info and counts', async () => {
+    it('should return classrooms joined by student with membershipStatus and counts', async () => {
       const joinedAt = new Date();
       const classroom = {
         id: 'class-1',
@@ -315,7 +588,12 @@ describe('ClassroomsService', () => {
         _count: { members: 25, exams: 2 },
       };
       prisma.classroomMember.findMany.mockResolvedValue([
-        { joinedAt, classroom },
+        {
+          joinedAt,
+          status: ClassroomMemberStatus.PENDING,
+          reviewedAt: null,
+          classroom,
+        },
       ]);
 
       const result = await service.findJoined('student-1');
@@ -329,7 +607,14 @@ describe('ClassroomsService', () => {
           },
         },
       });
-      expect(result).toEqual([{ ...classroom, joinedAt }]);
+      expect(result).toEqual([
+        {
+          ...classroom,
+          joinedAt,
+          membershipStatus: ClassroomMemberStatus.PENDING,
+          reviewedAt: null,
+        },
+      ]);
     });
   });
 
@@ -371,27 +656,35 @@ describe('ClassroomsService', () => {
       expect(prisma.classroomMember.findMany).not.toHaveBeenCalled();
     });
 
-    it('should return flattened member list when classroom exists', async () => {
+    it('should return flattened member list with status and support status filter', async () => {
       const joinedAt = new Date();
       prisma.classroom.findUnique.mockResolvedValue({ id: 'class-1' });
       prisma.classroomMember.findMany.mockResolvedValue([
         {
           joinedAt,
+          status: ClassroomMemberStatus.PENDING,
+          reviewedAt: null,
           user: {
             id: 'u-1',
             fullName: 'Nguyen Van A',
             email: 'a@gmail.com',
             avatar: null,
-            role: 'STUDENT',
+            role: Role.STUDENT,
           },
         },
       ]);
 
-      const result = await service.findMembers('class-1');
+      const result = await service.findMembers(
+        'class-1',
+        ClassroomMemberStatus.PENDING,
+      );
 
       expect(prisma.classroomMember.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { classroomId: 'class-1' },
+          where: {
+            classroomId: 'class-1',
+            status: ClassroomMemberStatus.PENDING,
+          },
         }),
       );
       expect(result).toEqual([
@@ -401,10 +694,157 @@ describe('ClassroomsService', () => {
           fullName: 'Nguyen Van A',
           email: 'a@gmail.com',
           avatar: null,
-          role: 'STUDENT',
+          role: Role.STUDENT,
+          status: ClassroomMemberStatus.PENDING,
           joinedAt,
+          reviewedAt: null,
         },
       ]);
+    });
+  });
+
+  describe('approveMember & rejectMember', () => {
+    it('approves a pending member and sets reviewedAt', async () => {
+      const joinedAt = new Date();
+      const reviewedAt = new Date();
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue({
+        id: 'cm-1',
+        status: ClassroomMemberStatus.PENDING,
+      });
+      prisma.classroomMember.update.mockResolvedValue({
+        id: 'cm-1',
+        status: ClassroomMemberStatus.APPROVED,
+        joinedAt,
+        reviewedAt,
+        user: {
+          id: 'u-1',
+          fullName: 'Student A',
+          email: 'a@test.com',
+          avatar: null,
+          role: Role.STUDENT,
+        },
+      });
+
+      const result = await service.approveMember(
+        'class-1',
+        'u-1',
+        'mgr-1',
+        Role.EXAM_MANAGER,
+      );
+
+      expect(prisma.classroomMember.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'cm-1' },
+          data: expect.objectContaining({
+            status: ClassroomMemberStatus.APPROVED,
+            reviewedAt: expect.any(Date),
+          }),
+        }),
+      );
+      expect(result.status).toBe(ClassroomMemberStatus.APPROVED);
+      expect(result.userId).toBe('u-1');
+    });
+
+    it('throws NotFoundException when approving non-existent join request', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.approveMember('class-1', 'u-404', 'mgr-1', Role.EXAM_MANAGER),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws ForbiddenException when non-owner tries to approve member', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'owner-1',
+      });
+
+      await expect(
+        service.approveMember('class-1', 'u-1', 'other-mgr', Role.EXAM_MANAGER),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects a pending member and sets reviewedAt', async () => {
+      const joinedAt = new Date();
+      const reviewedAt = new Date();
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue({
+        id: 'cm-1',
+        status: ClassroomMemberStatus.PENDING,
+      });
+      prisma.classroomMember.update.mockResolvedValue({
+        id: 'cm-1',
+        status: ClassroomMemberStatus.REJECTED,
+        joinedAt,
+        reviewedAt,
+        user: {
+          id: 'u-1',
+          fullName: 'Student A',
+          email: 'a@test.com',
+          avatar: null,
+          role: Role.STUDENT,
+        },
+      });
+
+      const result = await service.rejectMember(
+        'class-1',
+        'u-1',
+        'mgr-1',
+        Role.EXAM_MANAGER,
+      );
+
+      expect(result.status).toBe(ClassroomMemberStatus.REJECTED);
+    });
+
+    it('throws ConflictException when trying to reject an already approved member', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        id: 'class-1',
+        managerId: 'mgr-1',
+      });
+      prisma.classroomMember.findUnique.mockResolvedValue({
+        id: 'cm-1',
+        status: ClassroomMemberStatus.APPROVED,
+      });
+
+      await expect(
+        service.rejectMember('class-1', 'u-1', 'mgr-1', Role.EXAM_MANAGER),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.classroomMember.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('leaveClassroom', () => {
+    it('deletes caller membership when member exists', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({ id: 'class-1' });
+      prisma.classroomMember.findUnique.mockResolvedValue({ id: 'cm-1' });
+      prisma.classroomMember.deleteMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.leaveClassroom('class-1', 'student-1');
+
+      expect(prisma.classroomMember.deleteMany).toHaveBeenCalledWith({
+        where: { classroomId: 'class-1', userId: 'student-1' },
+      });
+      expect(result).toEqual({ count: 1 });
+    });
+
+    it('throws NotFoundException when caller is not a member', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({ id: 'class-1' });
+      prisma.classroomMember.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.leaveClassroom('class-1', 'student-1'),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 
