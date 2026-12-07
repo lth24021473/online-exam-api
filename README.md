@@ -23,7 +23,6 @@
    - [5.2. Đối chiếu cùng mức tải 10 VU (Pha 1 vs Pha 2)](#52-đối-chiếu-cùng-mức-tải-10-vu-pha-1-vs-pha-2)
    - [5.3. Kiểm thử chịu tải Pha 2 — Kaggle CPU (400 VU)](#53-kiểm-thử-chịu-tải-pha-2--kaggle-cpu-400-vu)
 6. [Hướng dẫn cài đặt, cấu hình và vận hành](#6-hướng-dẫn-cài-đặt-cấu-hình-và-vận-hành)
-7. [Kiểm tra Repository Public](#7-kiểm-tra-repository-public)
 
 ---
 
@@ -674,12 +673,3 @@ npm run test:e2e:backend # Chạy E2E tests (Supertest)
 
 ---
 
-## 7. Kiểm tra Repository Public
-
-Repository cần truy cập được công khai khi không đăng nhập tại: [online-exam-api](https://github.com/lth24021473/online-exam-api). Sau khi kiểm tra không có secrets trong lịch sử Git, có thể xác minh tự động bằng GitHub REST API (không dùng token/cookie):
-
-```sh
-npm --prefix backend run github:check-public
-```
-
-Kết quả kiểm tra được lưu tại `backend/benchmarks/results/github-public-check.json`; lệnh sẽ trả về mã thoát khác `0` nếu chưa xác minh được repository ở trạng thái public.
