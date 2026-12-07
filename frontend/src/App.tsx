@@ -1,3 +1,13 @@
+<<<<<<< HEAD
+import { BrowserRouter } from 'react-router-dom'
+import { AuthProvider } from './auth/AuthProvider'
+import ErrorBoundary from './components/ErrorBoundary'
+import { AccountProfileProvider } from './profile/AccountProfileProvider'
+import AppRouter from './router/AppRouter'
+import { ThemeProvider } from './theme/ThemeProvider'
+import './App.css'
+import './Exams.css'
+=======
 import { useCallback, useEffect, useState } from 'react';
 import {
   API_BASE_URL,
@@ -79,8 +89,24 @@ export function App() {
   useEffect(() => {
     void checkConnection();
   }, [checkConnection]);
+>>>>>>> c6cb5fb3269a8ad84a6b38f96fa55d6fa8305698
 
+export default function App() {
   return (
+<<<<<<< HEAD
+    <ThemeProvider>
+      <ErrorBoundary>
+        <BrowserRouter>
+          <AuthProvider>
+            <AccountProfileProvider>
+              <AppRouter />
+            </AccountProfileProvider>
+          </AuthProvider>
+        </BrowserRouter>
+      </ErrorBoundary>
+    </ThemeProvider>
+  )
+=======
     <div className="app-shell">
       <header className="top-nav">
         <div className="brand">Online Exam System</div>
@@ -203,4 +229,5 @@ export function App() {
       )}
     </div>
   );
+>>>>>>> c6cb5fb3269a8ad84a6b38f96fa55d6fa8305698
 }

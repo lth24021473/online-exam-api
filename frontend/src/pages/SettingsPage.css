@@ -1,0 +1,146 @@
+.settings-page { width: 100%; min-width: 0; }
+.settings-page > header p { margin: 0; color: var(--text-muted); }
+.settings-page .account-card {
+  min-width: 0;
+  padding: 24px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  box-shadow: 4px 4px 0px 0px var(--border);
+}
+.settings-page .account-settings-card { width: 100%; }
+.settings-page .account-card h2 {
+  margin: 0 0 10px;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+.settings-page .account-card-description { margin: 0; color: var(--text-muted); line-height: 1.6; font-size: 14px; }
+.settings-page .account-settings-section { padding: 22px 0 0; margin-top: 20px; border-top: 2px solid var(--border); }
+.settings-page .account-settings-section h3 {
+  margin: 0 0 16px;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+.settings-page .account-theme-setting {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  box-shadow: 3px 3px 0px 0px var(--border);
+}
+.settings-page .account-theme-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: #ffcc00;
+  color: #1a1a1a;
+  box-shadow: 2px 2px 0px 0px var(--border);
+}
+.settings-page .account-theme-copy { flex: 1; min-width: 0; }
+.settings-page .account-theme-copy > p {
+  margin: 0;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 15px;
+  font-weight: 800;
+  text-transform: uppercase;
+  line-height: 1.4;
+}
+.settings-page .account-theme-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 56px;
+  height: 32px;
+  padding: 3px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface-muted);
+  box-shadow: 2px 2px 0px 0px var(--border);
+  transition: background 160ms;
+}
+.settings-page .account-theme-switch-thumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: #ffffff;
+  transform: translateX(0);
+  transition: transform 160ms;
+}
+.settings-page .account-theme-switch[aria-checked='true'] { background: #ffcc00; }
+.settings-page .account-theme-switch[aria-checked='true'] .account-theme-switch-thumb {
+  transform: translateX(24px);
+  background: #1a1a1a;
+}
+:root[data-theme='dark'] .settings-page .account-theme-switch[aria-checked='true'] .account-theme-switch-thumb {
+  background: #ffcc00;
+}
+
+.settings-password-form {
+  display: grid;
+  gap: 12px;
+  max-width: 440px;
+}
+.settings-password-form input {
+  width: 100%;
+  height: 44px;
+  padding: 0 42px 0 14px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.settings-password-form .password-toggle {
+  height: 44px;
+}
+
+.settings-page .account-settings-email {
+  margin: 0 0 14px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.settings-page .settings-logout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 10px 16px;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  background: #ffdad6;
+  color: #cc0000;
+  box-shadow: 3px 3px 0px 0px var(--border);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  line-height: 1.4;
+  transition: transform 80ms, box-shadow 80ms;
+}
+.settings-page .settings-logout > svg { flex-shrink: 0; }
+.settings-page .settings-logout:hover { background: #ffb3ab; }
+.settings-page .settings-logout:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0px 0px var(--border); }
+.settings-page .settings-logout:disabled { opacity: .65; }
+
+@media (max-width: 600px) {
+  .settings-page .account-card { padding: 20px 16px; }
+  .settings-page .account-card h2 { font-size: 18px; }
+  .settings-page .account-theme-setting { gap: 12px; padding: 14px 12px; }
+}

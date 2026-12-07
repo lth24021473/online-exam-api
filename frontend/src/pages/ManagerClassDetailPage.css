@@ -1,0 +1,100 @@
+.manager-class-detail-page { display: grid; gap: 20px; min-width: 0; }
+.manager-class-detail-header {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  box-shadow: 4px 4px 0px 0px var(--border);
+  border-radius: 2px;
+  padding: 22px;
+  display: grid;
+  gap: 16px;
+}
+.manager-class-detail-top { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 14px; }
+.manager-class-detail-title-group { flex: 1 1 340px; }
+.manager-class-detail-title-group h1 { margin: 0 0 6px; font-family: 'Space Grotesk', sans-serif; font-size: 24px; font-weight: 800; text-transform: uppercase; color: var(--text-primary); overflow-wrap: anywhere; }
+.manager-class-detail-desc { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text-muted); overflow-wrap: anywhere; }
+.manager-class-detail-creds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  background: var(--surface-muted);
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  padding: 12px 16px;
+}
+.manager-class-detail-cred-item { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; }
+.manager-class-detail-cred-label { font-family: 'Space Grotesk', sans-serif; font-weight: 700; text-transform: uppercase; font-size: 11px; color: var(--text-muted); }
+.manager-class-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.manager-class-detail-actions .button { font-size: 12px; min-height: 38px; padding: 7px 12px; }
+
+.manager-class-tabs-nav { display: flex; gap: 8px; border-bottom: 2px solid var(--border); margin-top: 6px; }
+.manager-class-tab-btn {
+  border: 2px solid var(--border);
+  border-bottom: none;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  padding: 9px 18px;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  text-transform: uppercase;
+  cursor: pointer;
+  border-radius: 2px 2px 0 0;
+  transition: background 120ms ease;
+}
+.manager-class-tab-btn:hover { background: var(--surface-hover); }
+.manager-class-tab-btn.tab-active { background: #ffcc00; color: #1a1a1a; transform: translateY(2px); box-shadow: 2px -2px 0px 0px var(--border); }
+.manager-class-tab-pane { display: grid; gap: 18px; }
+.manager-class-tab-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.manager-class-tab-toolbar h2 { margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 17px; font-weight: 800; text-transform: uppercase; }
+
+.manager-class-exams-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+.manager-class-exam-card {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  box-shadow: 3px 3px 0px 0px var(--border);
+  border-radius: 2px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.manager-class-exam-card h3 { margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 15px; font-weight: 800; color: var(--text-primary); overflow-wrap: anywhere; }
+.manager-class-exam-card p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
+.manager-class-exam-card .exam-actions { margin-top: auto; padding-top: 8px; border-top: 2px dashed var(--border-soft); }
+
+.manager-class-members-list { display: grid; gap: 10px; }
+.manager-class-member-row {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  box-shadow: 2px 2px 0px 0px var(--border);
+  border-radius: 2px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.manager-class-member-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.manager-class-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 2px;
+  border: 2px solid var(--border);
+  background: #ffcc00;
+  color: #1a1a1a;
+  display: grid;
+  place-items: center;
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 800;
+  font-size: 15px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.manager-class-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.manager-class-member-text { display: grid; gap: 2px; min-width: 0; }
+.manager-class-member-name { font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 14px; color: var(--text-primary); overflow-wrap: anywhere; }
+.manager-class-member-email { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.manager-class-member-meta { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--text-secondary); }
+.manager-class-member-meta .button { font-size: 11px; min-height: 34px; padding: 5px 10px; }

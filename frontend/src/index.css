@@ -1,13 +1,147 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-primary: #1a1a1a;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #ffcc00;
+  --color-on-primary-container: #1a1a1a;
+  --color-secondary: #e63b2e;
+  --color-secondary-container: #ffdad6;
+  --color-tertiary: #0055ff;
+  --color-tertiary-container: #d6e3ff;
+  --color-background: #f5f0e8;
+  --color-on-background: #1a1a1a;
+  --color-surface: #ffffff;
+  --color-on-surface: #1a1a1a;
+  --color-surface-container: #eee9e0;
+  --color-surface-container-low: #f2ede5;
+  --color-surface-container-lowest: #ffffff;
+  --color-surface-container-high: #e8e3da;
+  --color-surface-variant: #e8e3da;
+  --color-on-surface-variant: #4a4a4a;
+  --color-outline: #1a1a1a;
+  --color-outline-variant: #d0cbc3;
+  --color-error: #cc0000;
+  --color-error-container: #ffdad6;
+
+  --font-headline: "Space Grotesk", sans-serif;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-body: "Inter", sans-serif;
+  --font-label: "Space Grotesk", sans-serif;
+}
+
 :root {
-  color-scheme: light dark;
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  line-height: 1.5;
+  color-scheme: light;
+  --app-viewport-height: 100svh;
+  --page-background: #f5f7fb;
+  --surface: #ffffff;
+  --surface-muted: #f2ede5;
+  --surface-hover: #eee9e0;
+  --surface-highlight: #fffae0;
+  --surface-highlight-hover: #fff3b3;
+  --border: #1a1a1a;
+  --border-soft: #d0cbc3;
+  --border-accent: #1a1a1a;
+  --text-primary: #172033;
+  --text-muted: #555555;
+  --text-secondary: #666666;
+  --accent: #1a1a1a;
+  --accent-border: #1a1a1a;
+  --positive: #00875a;
+  --welcome-start: #ffffff;
+  --welcome-end: #fff8d6;
+  --success-text: #006622;
+  --success-background: #e6f9ed;
+  --success-border: #1a1a1a;
+  --error-text: #cc0000;
+  --error-background: #ffdad6;
+  --error-border: #1a1a1a;
+  --field-border: #1a1a1a;
+  --field-placeholder: #777777;
+  --auth-card-background: #ffffff;
+  --selection-background: #ffcc00;
+  --badge-background: #ffcc00;
+  --badge-text: #1a1a1a;
+  --badge-border: #1a1a1a;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-size: 15px;
+  color: var(--text-primary);
+  background: var(--page-background);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-* {
-  box-sizing: border-box;
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page-background: #111827;
+  --surface: #1f2937;
+  --surface-muted: #263244;
+  --surface-hover: #31415a;
+  --surface-highlight: #332b00;
+  --surface-highlight-hover: #4d4000;
+  --border: #f3f4f6;
+  --border-soft: #374151;
+  --border-accent: #ffcc00;
+  --text-primary: #f3f4f6;
+  --text-muted: #b3c0d2;
+  --text-secondary: #94a3b8;
+  --accent: #ffcc00;
+  --accent-border: #ffcc00;
+  --positive: #4ade80;
+  --welcome-start: #1f2937;
+  --welcome-end: #2d2600;
+  --success-text: #ffffff;
+  --success-background: #004d26;
+  --success-border: #f3f4f6;
+  --error-text: #fca5a5;
+  --error-background: #3c222b;
+  --error-border: #7f3c48;
+  --field-border: #4b5563;
+  --field-placeholder: #9ca3af;
+  --auth-card-background: #1f2937;
+  --selection-background: #ffcc00;
+  --badge-background: #ffcc00;
+  --badge-text: #1a1a1a;
+  --badge-border: #ffcc00;
 }
 
+<<<<<<< HEAD
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; background: var(--page-background); color: var(--text-primary); }
+button, input, select, textarea { font: inherit; }
+button, a, input { -webkit-tap-highlight-color: transparent; }
+button, a { touch-action: manipulation; }
+button { cursor: pointer; }
+button:disabled { cursor: wait; }
+a { text-decoration: none; color: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 3px solid #ffcc00;
+  outline-offset: 2px;
+}
+::selection { background: var(--selection-background); color: #1a1a1a; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.font-headline { font-family: 'Space Grotesk', sans-serif; }
+.font-display { font-family: 'Space Grotesk', sans-serif; }
+.font-body { font-family: 'Inter', sans-serif; }
+.font-label { font-family: 'Space Grotesk', sans-serif; }
+
+.bauhaus-shadow { box-shadow: 4px 4px 0px 0px var(--border); }
+.bauhaus-shadow-sm { box-shadow: 2px 2px 0px 0px var(--border); }
+.bauhaus-shadow-lg { box-shadow: 6px 6px 0px 0px var(--border); }
+=======
 body {
   margin: 0;
   min-height: 100vh;
@@ -469,3 +603,4 @@ code {
   border-color: #3b82f6;
   background: rgba(37, 99, 235, 0.12);
 }
+>>>>>>> c6cb5fb3269a8ad84a6b38f96fa55d6fa8305698
