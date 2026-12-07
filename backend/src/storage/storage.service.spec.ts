@@ -1,5 +1,9 @@
 import 'reflect-metadata';
-import { BadRequestException, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
@@ -1541,6 +1545,34 @@ describe('StorageService', () => {
         ),
         expect.any(String),
       );
+    });
+  });
+
+  describe('optional S3 configuration', () => {
+    it('should report isConfigured=false and throw ServiceUnavailableException on operations when S3 is unconfigured', async () => {
+      const unconfigured = new StorageService(
+        createConfigService({
+          S3_ENDPOINT: undefined,
+          S3_REGION: undefined,
+          S3_BUCKET: undefined,
+          S3_ACCESS_KEY_ID: undefined,
+          S3_SECRET_ACCESS_KEY: undefined,
+          S3_PUBLIC_URL_PREFIX: undefined,
+        }),
+      );
+
+      expect(unconfigured.isConfigured()).toBe(false);
+      await expect(
+        unconfigured.generatePresignedUploadUrl({
+          userId: 'user-123',
+          fileName: 'avatar.png',
+          mimeType: 'image/png',
+          folder: 'avatars',
+        }),
+      ).rejects.toThrow(ServiceUnavailableException);
+      await expect(
+        unconfigured.uploadFile('avatars/test.png', Buffer.from('x')),
+      ).rejects.toThrow(ServiceUnavailableException);
     });
   });
 

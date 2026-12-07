@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "phase": "phase1",
+  "phase": "phase2",
   "workload": "authenticated-mixed-read-v1",
   "nodeVersion": "24.12.0",
   "k6Version": "1.6.1",

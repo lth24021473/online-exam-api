@@ -104,6 +104,7 @@ export class AttemptsService {
     const existing = await this.repo.findInProgress(userId, examId);
     if (existing) {
       if (existing.deadlineAt.getTime() > Date.now()) {
+        await this.answerBuffer?.setAttemptMeta?.(existing);
         return { resumed: true, ...(await this.buildSession(existing, exam)) };
       }
       await this.finalize(existing);
@@ -158,20 +159,15 @@ export class AttemptsService {
     }
 
     if (!resumed) {
+      await this.examCache?.invalidateUserAttemptStats?.(userId);
       await this.attemptExpiry?.scheduleExpiry(
         attempt.id,
         attempt.examId,
         attempt.deadlineAt,
       );
-      this.proctorService?.notifyAttemptStarted({
-        examId: attempt.examId,
-        attemptId: attempt.id,
-        userId: attempt.userId,
-        totalQuestions: attempt.totalQuestions,
-        startedAt: attempt.startedAt,
-        deadlineAt: attempt.deadlineAt,
-      });
+      this.triggerStatsRecalculation(attempt.examId);
     }
+    await this.answerBuffer?.setAttemptMeta?.(attempt);
 
     return { resumed, ...(await this.buildSession(attempt, exam)) };
   }
@@ -182,7 +178,22 @@ export class AttemptsService {
     questionId: string,
     selection: number | number[],
   ) {
-    const attempt = await this.getOwnedAttempt(userId, attemptId);
+    let attempt = await this.answerBuffer?.getAttemptMeta?.(attemptId);
+    if (attempt) {
+      if (attempt.userId !== userId) {
+        throw new NotFoundException('Attempt not found');
+      }
+    } else {
+      const dbAttempt = await this.getOwnedAttempt(userId, attemptId);
+      attempt = dbAttempt;
+      if (
+        dbAttempt.status === AttemptStatus.IN_PROGRESS &&
+        dbAttempt.deadlineAt.getTime() > Date.now()
+      ) {
+        await this.answerBuffer?.setAttemptMeta?.(dbAttempt);
+      }
+    }
+
     if (attempt.status !== AttemptStatus.IN_PROGRESS) {
       throw new ConflictException('Attempt is no longer in progress');
     }
@@ -190,10 +201,13 @@ export class AttemptsService {
       throw new ConflictException('Time is over for this attempt');
     }
 
-    const question = await this.repo.findQuestionInExam(
-      attempt.examId,
-      questionId,
+    const cachedExam = await this.examCache?.getStudentExam?.(attempt.examId);
+    const cachedQuestion = cachedExam?.questions?.find(
+      (item) => item.id === questionId,
     );
+    const question =
+      cachedQuestion ??
+      (await this.repo.findQuestionInExam(attempt.examId, questionId));
     if (!question) throw new NotFoundException('Question not found in exam');
 
     const { selectedOptionIds, selectedOptionIndices, isMulti } =
@@ -269,7 +283,10 @@ export class AttemptsService {
     if (cancelled === 0) {
       throw new ConflictException('Attempt was already submitted or cancelled');
     }
+    await this.answerBuffer?.invalidateAttemptMeta?.(attemptId);
+    await this.examCache?.invalidateUserAttemptStats?.(userId);
     await this.attemptExpiry?.cancelExpiry(attemptId);
+    this.triggerStatsRecalculation(attempt.examId);
   }
 
   async getResult(userId: string, attemptId: string) {
@@ -378,6 +395,7 @@ export class AttemptsService {
   }
 
   private async finalize(attempt: Attempt, terminatedReason?: string) {
+    await this.answerBuffer?.invalidateAttemptMeta?.(attempt.id);
     await this.answerBuffer?.flush(attempt.id, attempt.userId);
 
     const finalized = await this.repo.submitInProgress(
@@ -406,6 +424,7 @@ export class AttemptsService {
       },
     );
 
+    await this.examCache?.invalidateUserAttemptStats?.(attempt.userId);
     await this.attemptExpiry?.cancelExpiry(finalized.id);
     this.triggerLeaderboardUpdate(finalized);
     this.proctorService?.notifyAttemptSubmitted({
@@ -418,6 +437,26 @@ export class AttemptsService {
     });
 
     return finalized;
+  }
+
+  private triggerStatsRecalculation(examId: string): void {
+    const leaderboardService = this.leaderboardService;
+    if (
+      !leaderboardService ||
+      typeof leaderboardService.scheduleSummaryStatsRecalculation !== 'function'
+    ) {
+      return;
+    }
+
+    (async () => {
+      try {
+        await leaderboardService.scheduleSummaryStatsRecalculation(examId);
+      } catch (error) {
+        this.logger.warn(
+          `Failed to schedule summary stats recalculation for exam ${examId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    })().catch(() => undefined);
   }
 
   private triggerLeaderboardUpdate(attempt: Attempt): void {

@@ -46,7 +46,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
       const result = await examsService.findAll('student-1', Role.STUDENT);
 
       expect(mockPrisma.exam.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { status: ExamStatus.PUBLISHED, OR: [{ classroomId: null }, { classroomId: { isSet: false } }] },
+        where: { status: ExamStatus.PUBLISHED, classroomId: null },
       }));
       expect(result[0]).toMatchObject({ id: 'exam-pub', title: 'Public Exam' });
     });
@@ -58,7 +58,7 @@ describe('Classrooms & Exam Scope Isolation', () => {
       const result = await examsService.findAll('mgr-1', Role.EXAM_MANAGER);
 
       expect(mockPrisma.exam.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { managerId: 'mgr-1', OR: [{ classroomId: null }, { classroomId: { isSet: false } }] },
+        where: { managerId: 'mgr-1', classroomId: null },
       }));
       expect(result).toEqual([managerPublicExam]);
     });

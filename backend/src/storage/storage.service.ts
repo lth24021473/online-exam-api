@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   OnModuleDestroy,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -67,15 +68,16 @@ export class StorageService implements OnModuleDestroy {
   private readonly region: string;
   private readonly publicUrlPrefix?: string;
   private readonly forcePathStyle: boolean;
+  private readonly configured: boolean;
 
   constructor(private readonly configService: ConfigService) {
     this.endpoint =
       this.configService.get<string>('S3_ENDPOINT')?.trim() || undefined;
     this.region =
       this.configService.get<string>('S3_REGION')?.trim() || 'us-east-1';
-    this.bucket =
-      this.configService.get<string>('S3_BUCKET')?.trim() ||
-      'online-exam-storage';
+    const explicitBucket =
+      this.configService.get<string>('S3_BUCKET')?.trim() || undefined;
+    this.bucket = explicitBucket || 'online-exam-storage';
     const accessKeyId =
       this.configService.get<string>('S3_ACCESS_KEY_ID')?.trim() || undefined;
     const secretAccessKey =
@@ -90,6 +92,10 @@ export class StorageService implements OnModuleDestroy {
         'Incomplete S3 credentials configuration: both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be provided together',
       );
     }
+
+    this.configured = Boolean(
+      explicitBucket || this.endpoint || (accessKeyId && secretAccessKey),
+    );
 
     const forcePathStyleEnv = this.configService
       .get<string>('S3_FORCE_PATH_STYLE')
@@ -138,6 +144,18 @@ export class StorageService implements OnModuleDestroy {
 
   getBucket(): string {
     return this.bucket;
+  }
+
+  isConfigured(): boolean {
+    return this.configured;
+  }
+
+  private assertConfigured(): void {
+    if (!this.configured) {
+      throw new ServiceUnavailableException(
+        'Object storage (S3) is not configured',
+      );
+    }
   }
 
   private normalizeKey(key: string): string {
@@ -207,6 +225,7 @@ export class StorageService implements OnModuleDestroy {
     body: Buffer | Uint8Array | string,
     contentType?: string,
   ): Promise<UploadResult> {
+    this.assertConfigured();
     const cleanKey = this.normalizeKey(key);
     const trimmedContentType = contentType?.trim();
     const command = new PutObjectCommand({
@@ -290,6 +309,7 @@ export class StorageService implements OnModuleDestroy {
   async generatePresignedUploadUrl(
     params: GeneratePresignedUploadUrlParams,
   ): Promise<PresignedUploadUrlResult> {
+    this.assertConfigured();
     if (!params || typeof params !== 'object') {
       throw new BadRequestException('Upload parameters must be an object');
     }
@@ -344,6 +364,7 @@ export class StorageService implements OnModuleDestroy {
     expiresIn = 3600,
     contentType?: string,
   ): Promise<string> {
+    this.assertConfigured();
     const cleanKey = this.normalizeKey(key);
     this.validateExpiresIn(expiresIn);
     const trimmedContentType = contentType?.trim();
@@ -368,6 +389,7 @@ export class StorageService implements OnModuleDestroy {
     key: string,
     expiresIn = 3600,
   ): Promise<string> {
+    this.assertConfigured();
     const cleanKey = this.normalizeKey(key);
     this.validateExpiresIn(expiresIn);
     const command = new GetObjectCommand({
@@ -387,6 +409,7 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async deleteFile(key: string): Promise<void> {
+    this.assertConfigured();
     const cleanKey = this.normalizeKey(key);
     const command = new DeleteObjectCommand({
       Bucket: this.bucket,
@@ -405,6 +428,7 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async getFile(key: string): Promise<GetObjectCommandOutput> {
+    this.assertConfigured();
     const cleanKey = this.normalizeKey(key);
     const command = new GetObjectCommand({
       Bucket: this.bucket,
@@ -423,6 +447,7 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async fileExists(key: string): Promise<boolean> {
+    this.assertConfigured();
     const cleanKey = this.normalizeKey(key);
     try {
       await this.s3Client.send(

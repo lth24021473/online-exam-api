@@ -1,8 +1,10 @@
 export const QUEUE_ATTEMPT_EXPIRY = 'attempt-expiry-queue';
 export const QUEUE_ANSWER_SAVE = 'answer-save-queue';
+export const QUEUE_EXAM_STATS = 'exam-stats-queue';
 
 export const JOB_EXPIRE_ATTEMPT = 'expire-attempt';
 export const JOB_SAVE_ANSWER = 'save-answer';
+export const JOB_RECALCULATE_EXAM_STATS = 'recalculate-exam-stats';
 
 /**
  * Exponential backoff configuration:
@@ -34,4 +36,17 @@ export const ANSWER_SAVE_JOB_OPTIONS = {
     count: 10000,
   },
   removeOnFail: false, // DLQ: keep failed jobs for investigation
+};
+
+export const EXAM_STATS_JOB_OPTIONS = {
+  attempts: 3,
+  backoff: {
+    type: 'exponential' as const,
+    delay: 1000,
+  },
+  removeOnComplete: {
+    age: 3600,
+    count: 5000,
+  },
+  removeOnFail: false,
 };

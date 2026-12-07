@@ -3,7 +3,7 @@ import { AttemptsController } from '../../attempts/attempts.controller';
 import { AuthController } from '../../auth/auth.controller';
 import { ClassroomsController } from '../../classrooms/classrooms.controller';
 import { HealthController } from '../../health/health.controller';
-import { getUserTracker } from './user-tracker';
+import { getAuthLoginTracker, getUserTracker } from './user-tracker';
 
 const limit = (target: object, name = 'default') =>
   Reflect.getMetadata(`THROTTLER:LIMIT${name}`, target);
@@ -18,6 +18,7 @@ describe('Gatekeeper throttling tiers (TV1-05)', () => {
   it('limits authentication to 5 requests per minute per IP', () => {
     expect(limit(AuthController)).toBe(5);
     expect(ttl(AuthController)).toBe(60_000);
+    expect(tracker(AuthController.prototype.login)).toBe(getAuthLoginTracker);
   });
 
   it('limits classroom endpoints to 10 requests per minute per IP', () => {

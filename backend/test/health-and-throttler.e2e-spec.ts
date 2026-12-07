@@ -314,6 +314,12 @@ describe('Health & Throttler (e2e)', () => {
         .expect(429);
 
       expect(blocked.body.message).toMatch(/Too Many Requests/i);
+
+      // Different email from the same IP (shared NAT lab) should not be blocked
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ email: 'other-student@example.com', password: 'Password123' })
+        .expect(200);
     });
 
     it('throttles /attempts/:id/answers/:id after 60 requests per minute per user, without blocking other users', async () => {

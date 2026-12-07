@@ -22,3 +22,15 @@ export function getUserTracker(req: Record<string, any>): string {
   return req.ip || 'anonymous';
 }
 
+export function getAuthLoginTracker(req: Record<string, any>): string {
+  const ip = req.ip || 'anonymous';
+  const rawEmail = req.body?.email;
+  if (typeof rawEmail === 'string') {
+    const normalized = rawEmail.trim().toLowerCase();
+    if (normalized) {
+      return `auth-login:${ip}:${normalized}`;
+    }
+  }
+  return `auth-login:${ip}`;
+}
+

@@ -3,7 +3,10 @@ import { AttemptStatus, ExamStatus } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { AttemptsService } from './attempts.service';
 import { AttemptsRepository } from './attempts.repository';
-import { AttemptAnswerBuffer } from './attempt-answer-buffer.service';
+import {
+  ANSWER_FLUSH_DEBOUNCE_MS,
+  AttemptAnswerBuffer,
+} from './attempt-answer-buffer.service';
 import { RedisService } from '../redis/redis.service';
 import { JOB_SAVE_ANSWER } from '../queue/queue.constants';
 import { ShuffledMapping } from './attempt-paper';
@@ -145,6 +148,13 @@ describe('AttemptsService - TV2-04 Write-Behind Buffer', () => {
           selectedOptionId: 'opt-1b',
           savedAt: expect.any(Number),
         }),
+        {
+          delay: ANSWER_FLUSH_DEBOUNCE_MS,
+          deduplication: {
+            id: 'flush:attempt-999',
+            ttl: ANSWER_FLUSH_DEBOUNCE_MS,
+          },
+        },
       );
       expect(repo.upsertAnswer).not.toHaveBeenCalled();
       expect(result).toMatchObject({

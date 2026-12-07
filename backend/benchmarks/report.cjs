@@ -62,7 +62,8 @@ function closeTo(actual, expected, label) {
 function validateSummary(summary, expectedEnvironment) {
   requireValue(summary && typeof summary === 'object' && !Array.isArray(summary), 'Summary must be a JSON object.');
   rejectSecrets(summary);
-  requireValue(summary.version === 1 && summary.phase === 'phase1' && summary.workload === 'authenticated-mixed-read-v1', 'Unsupported benchmark summary schema or workload.');
+  requireValue(summary.version === 1 && ['phase1', 'phase2'].includes(summary.phase)
+    && summary.workload === 'authenticated-mixed-read-v1', 'Unsupported benchmark summary schema or workload.');
   requireValue(summary.completed === true, 'Refusing to report an incomplete benchmark run.');
   requireValue(['local', 'kaggle-cpu'].includes(expectedEnvironment), 'An explicit expected environment is required.');
   const provenance = summary.provenance;
@@ -140,7 +141,8 @@ function renderReport(summary, expectedEnvironment, summarySha256) {
   const measured = validateSummary(summary, expectedEnvironment);
   const { provenance, config, measurement } = summary;
   const runtime = provenance.runtime;
-  const title = expectedEnvironment === 'kaggle-cpu' ? 'Baseline pha 1 — Kaggle CPU' : 'Baseline cục bộ — chưa phải kết quả Kaggle CPU';
+  const phaseLabel = summary.phase === 'phase2' ? 'pha 2' : 'pha 1';
+  const title = expectedEnvironment === 'kaggle-cpu' ? `Baseline ${phaseLabel} — Kaggle CPU` : `Baseline ${phaseLabel} cục bộ — chưa phải kết quả Kaggle CPU`;
   const rows = measured.endpoints.map((endpoint) => `| GET ${inline(endpoint.path)} | ${endpoint.requests} | ${decimal(endpoint.errorRate * 100)}% | ${decimal(endpoint.latency.p50)} | ${decimal(endpoint.latency.p95)} | ${decimal(endpoint.latency.p99)} |`);
   return [
     `# ${title}`, '',

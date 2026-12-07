@@ -89,3 +89,32 @@ export async function setupAttemptInProgressIndex(
     throw error;
   }
 }
+
+/**
+ * Normalizes legacy public Exam documents where `classroomId` was omitted so
+ * queries filtering `{ status: 'PUBLISHED', classroomId: null }` can use the
+ * composite index without an `$exists: false` OR clause.
+ */
+export async function normalizePublicExamClassroomId(
+  client: RunCommandRawClient,
+): Promise<number> {
+  try {
+    const result = (await client.$runCommandRaw({
+      update: 'Exam',
+      updates: [
+        {
+          q: { classroomId: { $exists: false } },
+          u: { $set: { classroomId: null } },
+          multi: true,
+        },
+      ],
+    })) as { nModified?: number } | null;
+    return typeof result?.nModified === 'number' ? result.nModified : 0;
+  } catch (error) {
+    const code = (error as { code?: number } | null)?.code;
+    if (code === 26) {
+      return 0;
+    }
+    throw error;
+  }
+}

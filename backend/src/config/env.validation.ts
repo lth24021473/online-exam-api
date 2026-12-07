@@ -2,21 +2,16 @@ import { plainToInstance, Transform } from 'class-transformer';
 import {
   IsIn,
   IsInt,
-  IsNotEmpty,
   IsOptional,
   IsString,
   IsUrl,
   Max,
   Min,
   Validate,
-  ValidateIf,
   ValidatorConstraint,
   ValidatorConstraintInterface,
   validateSync,
 } from 'class-validator';
-
-const trimString = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim() : value;
 
 const trimToUndefined = ({ value }: { value: unknown }) => {
   if (typeof value !== 'string') {
@@ -101,28 +96,24 @@ export class EnvironmentVariables {
   })
   S3_ENDPOINT?: string;
 
-  @ValidateIf((o: EnvironmentVariables) => o.NODE_ENV !== 'test')
-  @Transform(trimString)
+  @IsOptional()
+  @Transform(trimToUndefined)
   @IsString()
-  @IsNotEmpty()
   S3_REGION?: string;
 
-  @ValidateIf((o: EnvironmentVariables) => o.NODE_ENV !== 'test')
-  @Transform(trimString)
+  @IsOptional()
+  @Transform(trimToUndefined)
   @IsString()
-  @IsNotEmpty()
   S3_BUCKET?: string;
 
-  @ValidateIf((o: EnvironmentVariables) => o.NODE_ENV !== 'test')
-  @Transform(trimString)
+  @IsOptional()
+  @Transform(trimToUndefined)
   @IsString()
-  @IsNotEmpty()
   S3_ACCESS_KEY_ID?: string;
 
-  @ValidateIf((o: EnvironmentVariables) => o.NODE_ENV !== 'test')
-  @Transform(trimString)
+  @IsOptional()
+  @Transform(trimToUndefined)
   @IsString()
-  @IsNotEmpty()
   S3_SECRET_ACCESS_KEY?: string;
 
   @IsOptional()
@@ -144,6 +135,11 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsString()
   NODE_ENV?: string;
+
+  @IsOptional()
+  @Transform(trimToUndefined)
+  @IsString()
+  TRUST_PROXY?: string;
 
   @IsOptional()
   PORT?: string | number;
@@ -223,6 +219,18 @@ export class EnvironmentVariables {
   @IsInt()
   @Min(0)
   REDIS_DB?: number;
+
+  @IsOptional()
+  @Transform(toOptionalInt)
+  @IsInt()
+  @Min(1)
+  THROTTLE_DEFAULT_LIMIT?: number;
+
+  @IsOptional()
+  @Transform(toOptionalInt)
+  @IsInt()
+  @Min(1)
+  THROTTLE_AUTH_LIMIT?: number;
 }
 
 export function validate(config: Record<string, unknown>) {

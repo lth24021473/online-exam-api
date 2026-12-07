@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import {
+  ANSWER_FLUSH_DEBOUNCE_MS,
   AttemptAnswerBuffer,
   deserializeBufferedAnswer,
   serializeBufferedAnswer,
@@ -82,6 +83,13 @@ describe('AttemptAnswerBuffer', () => {
           questionId: 'q1',
           selectedOptionId: 'opt-a',
         }),
+        {
+          delay: ANSWER_FLUSH_DEBOUNCE_MS,
+          deduplication: {
+            id: 'flush:att-1',
+            ttl: ANSWER_FLUSH_DEBOUNCE_MS,
+          },
+        },
       );
       expect(repo.upsertAnswer).not.toHaveBeenCalled();
       expect(saved.questionId).toBe('q1');
@@ -241,6 +249,23 @@ describe('AttemptAnswerBuffer', () => {
           selectedOptionId: 'opt-a',
         }),
       ).rejects.toThrow('Replica set timeout');
+    });
+
+    it('reads single updated entry from Redis hash instead of stale job payload', async () => {
+      redisService.hgetall = jest.fn().mockResolvedValue({ q1: 'opt-latest' });
+      repo.upsertAnswersBatch = jest.fn().mockResolvedValue([{}] as any);
+
+      const res = await buffer.processQueuedSave({
+        attemptId: 'att-1',
+        userId: 'user-1',
+        questionId: 'q1',
+        selectedOptionId: 'opt-stale',
+      });
+
+      expect(res.status).toBe('SAVED');
+      expect(repo.upsertAnswersBatch).toHaveBeenCalledWith('att-1', 'user-1', [
+        { questionId: 'q1', selectedOptionId: 'opt-latest' },
+      ]);
     });
   });
 });

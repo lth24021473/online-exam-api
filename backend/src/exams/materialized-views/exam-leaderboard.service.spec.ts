@@ -1,7 +1,14 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AttemptStatus } from '@prisma/client';
+import { Queue } from 'bullmq';
 import { PrismaService } from '../../database/prisma.service';
-import { ExamLeaderboardService } from './exam-leaderboard.service';
+import { QUEUE_EXAM_STATS } from '../../queue/queue.constants';
+import { getQueueToken } from '@nestjs/bullmq';
+import { RedisService } from '../../redis/redis.service';
+import {
+  EXAM_STATS_DEBOUNCE_MS,
+  ExamLeaderboardService,
+} from './exam-leaderboard.service';
 
 describe('ExamLeaderboardService', () => {
   let service: ExamLeaderboardService;
@@ -161,7 +168,7 @@ describe('ExamLeaderboardService', () => {
       expect(result?.bestScore).toBe(9.0);
     });
 
-    it('does NOT upsert leaderboard if new score is lower than existing bestScore', async () => {
+    it('does NOT upsert leaderboard if new score is lower, but still recalculates summary stats', async () => {
       const existing = {
         id: 'lb-1',
         examId: 'exam-1',
@@ -181,16 +188,17 @@ describe('ExamLeaderboardService', () => {
         id: 'att-3',
         examId: 'exam-1',
         userId: 'user-1',
-        startedAt: new Date(),
-        submittedAt: new Date(),
+        startedAt: new Date('2026-01-02T09:00:00Z'),
+        submittedAt: new Date('2026-01-02T09:05:00Z'),
         score: 6.0,
       });
 
       expect(mockPrisma.examLeaderboard.upsert).not.toHaveBeenCalled();
+      expect(service.recalculateSummaryStats).toHaveBeenCalledWith('exam-1');
       expect(result).toBe(existing);
     });
 
-    it('does NOT upsert leaderboard if new score is equal to existing bestScore (ties do not overwrite)', async () => {
+    it('updates leaderboard on equal score only when duration is strictly shorter (tie-breaker)', async () => {
       const existing = {
         id: 'lb-1',
         examId: 'exam-1',
@@ -202,18 +210,50 @@ describe('ExamLeaderboardService', () => {
         submittedAt: new Date('2026-01-01T09:00:00Z'),
       };
       mockPrisma.examLeaderboard.findUnique.mockResolvedValue(existing);
+      mockPrisma.user.findUnique.mockResolvedValue({
+        fullName: 'Student One',
+        avatar: null,
+      });
+      jest
+        .spyOn(service, 'recalculateSummaryStats')
+        .mockResolvedValue({} as any);
 
-      const result = await service.updateLeaderboardOnSubmission({
+      // Equal score with slower duration (400s >= 300s) -> no leaderboard upsert, stats still updated
+      const slowerResult = await service.updateLeaderboardOnSubmission({
         id: 'att-4',
         examId: 'exam-1',
         userId: 'user-1',
-        startedAt: new Date(),
-        submittedAt: new Date(),
+        startedAt: new Date('2026-01-01T10:00:00Z'),
+        submittedAt: new Date('2026-01-01T10:06:40Z'), // 400s
         score: 8.5,
       });
-
       expect(mockPrisma.examLeaderboard.upsert).not.toHaveBeenCalled();
-      expect(result).toBe(existing);
+      expect(service.recalculateSummaryStats).toHaveBeenCalledTimes(1);
+      expect(slowerResult).toBe(existing);
+
+      // Equal score with shorter duration (180s < 300s) -> updates leaderboard
+      mockPrisma.examLeaderboard.upsert.mockResolvedValue({
+        ...existing,
+        durationSeconds: 180,
+      });
+      const fasterResult = await service.updateLeaderboardOnSubmission({
+        id: 'att-5',
+        examId: 'exam-1',
+        userId: 'user-1',
+        startedAt: new Date('2026-01-01T11:00:00Z'),
+        submittedAt: new Date('2026-01-01T11:03:00Z'), // 180s
+        score: 8.5,
+      });
+      expect(mockPrisma.examLeaderboard.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            bestScore: 8.5,
+            durationSeconds: 180,
+          }),
+        }),
+      );
+      expect(service.recalculateSummaryStats).toHaveBeenCalledTimes(2);
+      expect(fasterResult?.durationSeconds).toBe(180);
     });
 
     it('uses user details directly from attempt object if present without extra DB query', async () => {
@@ -276,10 +316,12 @@ describe('ExamLeaderboardService', () => {
   });
 
   describe('recalculateSummaryStats', () => {
-    it('computes metrics correctly and upserts ExamSummaryStats', async () => {
+    it('computes metrics including inProgressCount and cancelledCount and upserts ExamSummaryStats', async () => {
       mockPrisma.attempt.count
         .mockResolvedValueOnce(10) // totalAttempts
-        .mockResolvedValueOnce(7); // submittedCount
+        .mockResolvedValueOnce(7) // submittedCount
+        .mockResolvedValueOnce(2) // inProgressCount
+        .mockResolvedValueOnce(1); // cancelledCount
       mockPrisma.attempt.aggregate.mockResolvedValue({
         _avg: { score: 7.85 },
         _min: { score: 4.5 },
@@ -297,6 +339,12 @@ describe('ExamLeaderboardService', () => {
       expect(mockPrisma.attempt.count).toHaveBeenNthCalledWith(2, {
         where: { examId: 'exam-1', status: AttemptStatus.SUBMITTED },
       });
+      expect(mockPrisma.attempt.count).toHaveBeenNthCalledWith(3, {
+        where: { examId: 'exam-1', status: AttemptStatus.IN_PROGRESS },
+      });
+      expect(mockPrisma.attempt.count).toHaveBeenNthCalledWith(4, {
+        where: { examId: 'exam-1', status: AttemptStatus.CANCELLED },
+      });
       expect(mockPrisma.attempt.aggregate).toHaveBeenCalledWith({
         where: { examId: 'exam-1', status: AttemptStatus.SUBMITTED },
         _avg: { score: true },
@@ -309,6 +357,8 @@ describe('ExamLeaderboardService', () => {
           examId: 'exam-1',
           totalAttempts: 10,
           submittedCount: 7,
+          inProgressCount: 2,
+          cancelledCount: 1,
           averageScore: 7.85,
           highestScore: 10.0,
           lowestScore: 4.5,
@@ -316,6 +366,8 @@ describe('ExamLeaderboardService', () => {
         update: {
           totalAttempts: 10,
           submittedCount: 7,
+          inProgressCount: 2,
+          cancelledCount: 1,
           averageScore: 7.85,
           highestScore: 10.0,
           lowestScore: 4.5,
@@ -323,12 +375,16 @@ describe('ExamLeaderboardService', () => {
       });
       expect(result.averageScore).toBe(7.85);
       expect(result.submittedCount).toBe(7);
+      expect(result.inProgressCount).toBe(2);
+      expect(result.cancelledCount).toBe(1);
     });
 
     it('handles 0 submitted attempts gracefully by defaulting scores to 0', async () => {
       mockPrisma.attempt.count
         .mockResolvedValueOnce(3) // totalAttempts
-        .mockResolvedValueOnce(0); // submittedCount
+        .mockResolvedValueOnce(0) // submittedCount
+        .mockResolvedValueOnce(2) // inProgressCount
+        .mockResolvedValueOnce(1); // cancelledCount
       mockPrisma.attempt.aggregate.mockResolvedValue({
         _avg: { score: null },
         _min: { score: null },
@@ -346,6 +402,8 @@ describe('ExamLeaderboardService', () => {
           examId: 'exam-empty',
           totalAttempts: 3,
           submittedCount: 0,
+          inProgressCount: 2,
+          cancelledCount: 1,
           averageScore: 0,
           highestScore: 0,
           lowestScore: 0,
@@ -353,6 +411,8 @@ describe('ExamLeaderboardService', () => {
         update: {
           totalAttempts: 3,
           submittedCount: 0,
+          inProgressCount: 2,
+          cancelledCount: 1,
           averageScore: 0,
           highestScore: 0,
           lowestScore: 0,
@@ -361,6 +421,35 @@ describe('ExamLeaderboardService', () => {
       expect(result.averageScore).toBe(0);
       expect(result.highestScore).toBe(0);
       expect(result.lowestScore).toBe(0);
+    });
+
+    it('schedules debounced BullMQ stats recalculation when queue and Redis are configured', async () => {
+      const mockQueue = { add: jest.fn().mockResolvedValue({ id: 'j1' }) } as unknown as Queue;
+      const mockRedis = { isConfigured: jest.fn(() => true) } as unknown as RedisService;
+      const mod: TestingModule = await Test.createTestingModule({
+        providers: [
+          ExamLeaderboardService,
+          { provide: PrismaService, useValue: mockPrisma },
+          { provide: getQueueToken(QUEUE_EXAM_STATS), useValue: mockQueue },
+          { provide: RedisService, useValue: mockRedis },
+        ],
+      }).compile();
+      const queuedService = mod.get(ExamLeaderboardService);
+
+      await queuedService.scheduleSummaryStatsRecalculation('exam-1');
+
+      expect((mockQueue as any).add).toHaveBeenCalledWith(
+        'recalculate-exam-stats',
+        { examId: 'exam-1' },
+        {
+          delay: EXAM_STATS_DEBOUNCE_MS,
+          deduplication: {
+            id: 'stats:exam-1',
+            ttl: EXAM_STATS_DEBOUNCE_MS,
+          },
+        },
+      );
+      expect(mockPrisma.attempt.count).not.toHaveBeenCalled();
     });
   });
 });

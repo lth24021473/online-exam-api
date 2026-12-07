@@ -67,7 +67,7 @@ if (warmupSeconds) scenarios.warmup = {
   gracefulStop: '0s', exec: 'warmup', tags: { phase: 'warmup' },
 };
 export const options = {
-  scenarios, setupTimeout: '120s',
+  scenarios, setupTimeout: vus >= 100 ? '600s' : '120s',
   summaryTrendStats: ['avg', 'min', 'max', 'med', 'p(95)', 'p(99)', 'count'],
   summaryTimeUnit: 'ms',
   thresholds: { baseline_unexpected_errors: ['rate<0.01'], baseline_requests: ['count>0'] },
@@ -186,7 +186,7 @@ export function handleSummary(data) {
     && observedLastCompletedRequestMs >= durationSeconds * 1000 - 1000
     && testRunDurationMs >= (durationSeconds + warmupSeconds) * 1000 - 250;
   const summary = {
-    version: 1, phase: 'phase1', workload: 'authenticated-mixed-read-v1', completed,
+    version: 1, phase: __ENV.PHASE || 'phase1', workload: 'authenticated-mixed-read-v1', completed,
     generatedAt: new Date().toISOString(), provenance: sanitizedProvenance(),
     config: {
       baseUrl, virtualUsers: vus, warmupSeconds, durationSeconds, thinkTimeSeconds,

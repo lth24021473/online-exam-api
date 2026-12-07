@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
-import { setupAttemptInProgressIndex } from '../src/database/mongo-indexes';
+import {
+  normalizePublicExamClassroomId,
+  setupAttemptInProgressIndex,
+} from '../src/database/mongo-indexes';
 
 const prisma = new PrismaClient();
 
@@ -85,6 +88,14 @@ export async function setupMongoTtl(client: PrismaClient = prisma): Promise<void
   }
 
   await setupAttemptIndex(client);
+  try {
+    await normalizePublicExamClassroomId(client);
+  } catch (error) {
+    console.warn(
+      'Failed to normalize Exam classroomId fields:',
+      error instanceof Error ? error.message : error,
+    );
+  }
 }
 
 if (process.argv[1]?.includes('setup-mongo-ttl')) {

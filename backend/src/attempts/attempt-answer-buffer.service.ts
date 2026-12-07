@@ -6,6 +6,20 @@ import { RedisService } from '../redis/redis.service';
 import { AttemptsRepository, GradingAnswer } from './attempts.repository';
 
 export const ANSWER_BUFFER_TTL_SECONDS = 86400;
+export const ANSWER_FLUSH_DEBOUNCE_MS = 3000;
+
+export interface AttemptMetaSnapshot {
+  id: string;
+  userId: string;
+  examId: string;
+  status: string;
+  deadlineAt: Date;
+  shuffledMapping: unknown;
+}
+
+type SerializedAttemptMeta = Omit<AttemptMetaSnapshot, 'deadlineAt'> & {
+  deadlineAt: string;
+};
 
 export function serializeBufferedAnswer(selectedOptionIds: string[]): string {
   if (selectedOptionIds.length === 1) {
@@ -94,6 +108,99 @@ export class AttemptAnswerBuffer {
     return `attempt:${attemptId}:answers`;
   }
 
+  private metaKey(attemptId: string): string {
+    return `attempt:meta:${attemptId}`;
+  }
+
+  async getAttemptMeta(attemptId: string): Promise<AttemptMetaSnapshot | null> {
+    const redis = this.getRedis();
+    if (!redis || typeof redis.get !== 'function') {
+      return null;
+    }
+
+    try {
+      const raw = await redis.get(this.metaKey(attemptId));
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw) as Partial<SerializedAttemptMeta>;
+      if (
+        !parsed ||
+        typeof parsed.id !== 'string' ||
+        typeof parsed.userId !== 'string' ||
+        typeof parsed.examId !== 'string' ||
+        typeof parsed.status !== 'string' ||
+        typeof parsed.deadlineAt !== 'string'
+      ) {
+        return null;
+      }
+      const deadlineAt = new Date(parsed.deadlineAt);
+      if (Number.isNaN(deadlineAt.getTime())) {
+        return null;
+      }
+      return {
+        id: parsed.id,
+        userId: parsed.userId,
+        examId: parsed.examId,
+        status: parsed.status,
+        deadlineAt,
+        shuffledMapping: parsed.shuffledMapping ?? null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async setAttemptMeta(attempt: {
+    id: string;
+    userId: string;
+    examId: string;
+    status: string;
+    deadlineAt: Date;
+    shuffledMapping?: unknown;
+  }): Promise<void> {
+    const redis = this.getRedis();
+    if (!redis || typeof redis.set !== 'function') {
+      return;
+    }
+
+    const ttlSeconds = Math.max(
+      60,
+      Math.ceil((attempt.deadlineAt.getTime() - Date.now()) / 1000) + 300,
+    );
+    const payload: SerializedAttemptMeta = {
+      id: attempt.id,
+      userId: attempt.userId,
+      examId: attempt.examId,
+      status: attempt.status,
+      deadlineAt: attempt.deadlineAt.toISOString(),
+      shuffledMapping: attempt.shuffledMapping ?? null,
+    };
+
+    try {
+      await redis.set(
+        this.metaKey(attempt.id),
+        JSON.stringify(payload),
+        ttlSeconds,
+      );
+    } catch {
+      // Non-fatal metadata cache write failure
+    }
+  }
+
+  async invalidateAttemptMeta(attemptId: string): Promise<void> {
+    const redis = this.getRedis();
+    if (!redis || typeof redis.del !== 'function') {
+      return;
+    }
+
+    try {
+      await redis.del(this.metaKey(attemptId));
+    } catch {
+      // Non-fatal cleanup error
+    }
+  }
+
   private getRedis(): RedisService | null {
     if (!this.redisService) {
       return null;
@@ -132,14 +239,24 @@ export class AttemptAnswerBuffer {
         await redis.expire(hashKey, ANSWER_BUFFER_TTL_SECONDS);
 
         if (this.answerSaveQueue) {
-          await this.answerSaveQueue.add(JOB_SAVE_ANSWER, {
-            attemptId,
-            userId,
-            questionId,
-            selectedOptionId,
-            ...(isMulti ? { selectedOptionIds } : {}),
-            savedAt: savedAt.getTime(),
-          });
+          await this.answerSaveQueue.add(
+            JOB_SAVE_ANSWER,
+            {
+              attemptId,
+              userId,
+              questionId,
+              selectedOptionId,
+              ...(isMulti ? { selectedOptionIds } : {}),
+              savedAt: savedAt.getTime(),
+            },
+            {
+              delay: ANSWER_FLUSH_DEBOUNCE_MS,
+              deduplication: {
+                id: `flush:${attemptId}`,
+                ttl: ANSWER_FLUSH_DEBOUNCE_MS,
+              },
+            },
+          );
         }
 
         return { questionId, savedAt };
@@ -285,7 +402,7 @@ export class AttemptAnswerBuffer {
       try {
         const buffered = await redis.hgetall(this.key(attemptId));
         const bufferedEntries = Object.entries(buffered || {});
-        if (bufferedEntries.length > 1) {
+        if (bufferedEntries.length >= 1) {
           const batchAnswers = bufferedEntries.map(([qId, rawVal]) => ({
             questionId: qId,
             ...deserializeBufferedAnswer(rawVal),

@@ -266,11 +266,16 @@ export class AuthSessionService {
         'Refresh token cannot be used as access token',
       );
     }
-    if (await this.isTokenRevoked(token)) {
+
+    const { revoked, cachedUser } = await this.readVerifyState(
+      token,
+      payload.sub,
+    );
+    if (revoked) {
       throw new UnauthorizedException('Token has been revoked');
     }
 
-    const user = await this.loadUserSnapshot(payload.sub);
+    const user = cachedUser ?? (await this.loadUserSnapshotFromDb(payload.sub));
     if (!user) {
       throw new UnauthorizedException('Account no longer exists');
     }
@@ -400,14 +405,54 @@ export class AuthSessionService {
     }
   }
 
-  private async loadUserSnapshot(
+  private async readVerifyState(
+    token: string,
     userId: string,
-  ): Promise<CachedAuthUser | null> {
-    const cached = await this.getCachedUser(userId);
-    if (cached) {
-      return cached;
+  ): Promise<{ revoked: boolean; cachedUser: CachedAuthUser | null }> {
+    const tokenHash = hashToken(token);
+    const redis = this.getRedis();
+
+    if (redis && typeof redis.mget === 'function') {
+      try {
+        const [revokedMarker, rawUser] = await redis.mget([
+          AuthSessionService.revokedKey(tokenHash),
+          AuthSessionService.userCacheKey(userId),
+        ]);
+        if (revokedMarker !== null && revokedMarker !== undefined) {
+          return { revoked: true, cachedUser: null };
+        }
+        let cachedUser: CachedAuthUser | null = null;
+        if (rawUser) {
+          try {
+            cachedUser = this.deserializeCachedUser(userId, rawUser);
+          } catch (error) {
+            this.logger.warn(
+              `User auth cache parse failed for ${userId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+        return { revoked: false, cachedUser };
+      } catch (error) {
+        this.logger.warn(
+          `Redis MGET auth check failed, falling back: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     }
 
+    if (await this.isTokenRevoked(token)) {
+      return { revoked: true, cachedUser: null };
+    }
+    const cachedUser = await this.getCachedUser(userId);
+    return { revoked: false, cachedUser };
+  }
+
+  private async loadUserSnapshotFromDb(
+    userId: string,
+  ): Promise<CachedAuthUser | null> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
